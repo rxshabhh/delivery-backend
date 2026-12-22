@@ -1,7 +1,11 @@
 import express from "express"
 import mongoose from "mongoose"
+import {notFound,errorHandler} from "./errors"
 
 const app = express()
+app.use(express.json())
+
+// routes
 
 app.get("/health",(req,res)=>{
     res.json({
@@ -10,13 +14,17 @@ app.get("/health",(req,res)=>{
     })
 })
 
+app.use(notFound)
+app.use(errorHandler)
+
+
+
 async function main(){
     await mongoose.connect(process.env.MONGODB_URL!)
     app.listen(process.env.PORT || 3000)
 }
 
 main().catch((e)=>{
-
     console.error("Startup failed: ",e)
     process.exit(1)
 })

@@ -18,3 +18,9 @@
 
 Never use `doc.save()` for these updates, because it reads, modifies and writes, which is the race I'm avoiding.
 
+## D2: One error format everywhere
+**Problem:** Clients and the simulator need predictable errors.
+**Choice:** Every error is `{ "error": { "code": "...", "message": "...", "details": ... } }`.
+**Codes:** VALIDATION_ERROR (400), UNAUTHORIZED (401), FORBIDDEN (403), NOT_FOUND (404), CONFLICT (409), UNPROCESSABLE (422), INTERNAL (500).
+**Why:** One shape means one place to handle errors, and the client never has to guess.
+
