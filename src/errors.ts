@@ -1,4 +1,5 @@
 import type {RequestHandler,ErrorRequestHandler} from "express"
+import {ZodError} from "zod"
 
 export class AppError extends Error{
 
@@ -35,6 +36,18 @@ export const errorHandler : ErrorRequestHandler = (err,req,res,next)=>{
                 details: err.details
             }
         })
+        return
+    }
+
+    if(err instanceof ZodError){
+        res.status(400).json({
+            error:{
+                code:"VALIDATION_ERROR",
+                message:"Invalid request",
+                details:err.issues
+            }
+        })
+
         return
     }
 
