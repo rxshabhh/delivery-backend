@@ -1,6 +1,7 @@
 import express from "express"
 import mongoose from "mongoose"
 import {notFound,errorHandler} from "./errors"
+import "./schema"
 
 const app = express()
 app.use(express.json())
@@ -21,6 +22,7 @@ app.use(errorHandler)
 
 async function main(){
     await mongoose.connect(process.env.MONGODB_URL!)
+    await mongoose.syncIndexes()
     app.listen(process.env.PORT || 3000)
 }
 

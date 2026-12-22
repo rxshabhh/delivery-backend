@@ -24,3 +24,17 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 **Codes:** VALIDATION_ERROR (400), UNAUTHORIZED (401), FORBIDDEN (403), NOT_FOUND (404), CONFLICT (409), UNPROCESSABLE (422), INTERNAL (500).
 **Why:** One shape means one place to handle errors, and the client never has to guess.
 
+## D3: Data model (6 collections)
+
+**Choice:** User, Restaurant, Rider, Order, Offer, Event. (WebhookEvent is added later)
+- Modeled on common food-delivery design patterns, not on any company's internal schema.
+- Restaurant is its own entity. A user with the restaurant role owns it, and its location is used for rider search.
+- Rider live location is NOT in Mongo. Redis GEO holds only the latest position per rider, plus lastSeen.
+- Money is stored as integer paise, so the webhook amount check compares exact numbers.
+- Order stores a snapshot of items (name, price) and the delivery address at order time.
+- Offer has a unique partial index on orderId where status is PENDING. The database refuses a second live offer for an order.
+- Event is an append-only log, one row per state change. M7 delay classification reads from it.
+- Indexes match the hot queries: my orders, restaurant orders, waiting orders, expired offers, silent riders.
+
+**Trade-off:** capacity (`active`) is a counter on Rider, so every path that frees a slot must decrement it (expire, cancel, decline, offline). Each path gets a test.
+
