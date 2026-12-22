@@ -38,3 +38,12 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 **Trade-off:** capacity (`active`) is a counter on Rider, so every path that frees a slot must decrement it (expire, cancel, decline, offline). Each path gets a test.
 
+## D4: Auth = JWT + Bun.password hashing
+
+**Choice:** register and login return a JWT (`sub` = user id, `role`, 1 day expiry). Passwords are hashed with Bun.password (argon2), never stored in plain text.
+- Wrong email and wrong password return the same 401 message, so nobody can probe which emails exist.
+- "admin" cannot be self-registered. Admins are created by a seed script.
+- Role check (what kind of user) and ownership check (is this YOUR order/rider) are separate middleware, because role alone lets any rider touch any rider's data.
+
+**Trade-off:** no refresh tokens or logout. A 1-day token is enough for this project.
+
