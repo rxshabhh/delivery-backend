@@ -8,6 +8,7 @@ import { locationSchema } from "../types/riders"
 import mongoose from "mongoose"
 import {Offer, Order,Event} from "../schema"
 import {dispatchOrder} from "../dispatch"
+import {setRiderOffline} from "../capacity"
 
 const router = Router()
 
@@ -52,14 +53,8 @@ router.post("/:id/location", auth, requireRole("rider"), async (req, res) => {
 router.post("/:id/offline", auth, requireRole("rider"), async (req, res) => {
     const rider = await getRiderFor(res.locals.user, req.params.id as string)
 
-    await Rider.updateOne({ _id: rider._id }, { online: false })
-    await execOrThrow(redis.pipeline()
-        .zrem(GEO_KEY, rider.id)
-        .zrem(SEEN_KEY, rider.id))
-
-    // TODO (dispatch step): expire this rider's pending offers and free their slots
-
-    res.json({ online: false })
+    await setRiderOffline(rider.id)
+    res.json({online:false})
 })
 
 

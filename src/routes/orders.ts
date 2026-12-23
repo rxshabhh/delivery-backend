@@ -1,11 +1,12 @@
 import { Router } from "express"
-import { Order, Restaurant, Event } from "../schema"
+import { Order, Restaurant, Event, Rider } from "../schema"
 import { AppError } from "../errors"
 import { auth, requireRole } from "../middleware"
 import { getOrderFor } from "../access"
 import { transitions } from "../transitions"
 import { createOrderSchema, updateStatusSchema } from "../types/order"
-import {dispatchOrder} from "../dispatch"
+import { dispatchOrder } from "../dispatch"
+import { closePendingOffers } from "../capacity"
 
 const router = Router()
 
@@ -64,10 +65,20 @@ router.post("/:id/status", auth, async (req, res) => {
 
     await Event.create({ orderId: order._id, type: body.status, data: { by: user.id } })
 
+    if(body.status === "CANCELLED" || body.status === "DELIVERED"){
+        // the assigned rider's slot comes back (only the call that won the status update gets here)
+        if(updated.riderId){
+            await Rider.updateOne({ _id: updated.riderId }, { $inc: { active: -1 } })
+        }
+        // offers still waiting on this order are closed
+        await closePendingOffers({ orderId: updated._id }, "order_" + body.status.toLowerCase())
+    }
+
     // a failed dispatch must not fail the request, the retry loop picks the order up later
     if(body.status === "ACCEPTED"){
-        await dispatchOrder(updated.id).catch((e)=> console.error("dispatch failed: ",e))
+        await dispatchOrder(updated.id).catch((e) => console.error("dispatch failed:", e))
     }
+
     res.json(updated)
 })
 

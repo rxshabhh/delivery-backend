@@ -1,26 +1,19 @@
-import { Offer, Order, Rider, Event } from "./schema"
+import { Offer, Order, Rider } from "./schema"
 import { dispatchOrder } from "./dispatch"
+import { expireOffer, setRiderOffline } from "./capacity"
+import { redis, SEEN_KEY } from "./redis"
 
 const SWEEP_MS = 2000
+const SILENT_MS = 60_000
 
-// idempotent: only the call that flips PENDING -> EXPIRED releases the slot
-export async function expireOffer(offerId: string){
-    const offer = await Offer.findOneAndUpdate(
-        { _id: offerId, status: "PENDING", $expr: { $lte: ["$expiresAt", "$$NOW"] } },
-        { status: "EXPIRED" },
-        { new: true }
-    )
-    if(!offer) return false
 
-    // ponytail: two writes, a crash between them leaks a slot; add a reconciler if it matters
-    await Rider.updateOne({ _id: offer.riderId }, { $inc: { active: -1 } })
-    await Event.create({ orderId: offer.orderId, type: "OFFER_EXPIRED", data: { riderId: offer.riderId } })
-    await dispatchOrder(offer.orderId.toString())
-    return true
-}
 
 async function sweep(){
 
+    const silent = await redis.zrangebyscore(SEEN_KEY,0,Date.now()-SILENT_MS)
+    for(const id of silent){
+        await setRiderOffline(id).catch((e)=> console.error("offline failed: ",e))
+    }
     // 1. offers past their expiry
     const due = await Offer.find({
         status: "PENDING",
@@ -28,7 +21,7 @@ async function sweep(){
     }).select("_id")
 
     for(const offer of due){
-        await expireOffer(offer.id).catch((e) => console.error("expire failed:", e))
+        await expireOffer(offer.id,"timeout").catch((e) => console.error("expire failed:", e))
     }
 
     // 2. orders still waiting for a rider, oldest first

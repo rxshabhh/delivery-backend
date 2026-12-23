@@ -97,3 +97,14 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - Waiting orders are tried oldest first and none is skipped, so a far order can't block the line.
 
 **Trade-off:** up to 2s expiry lag from the sweeper alone. Slot release is two writes (flip status, then decrement); a crash between them leaks a slot. Later, a reconciler could recompute `active` from offers and orders.
+
+## D11: Every way a slot is held has a way back
+
+| Slot held by | Released when | By |
+|---|---|---|
+| pending offer | expires / declined / order cancelled / rider offline | the one call that flips PENDING to EXPIRED or DECLINED |
+| assigned order | order DELIVERED or CANCELLED | the one status change that wins the conditional update |
+
+- Silent riders: the sweeper finds riders whose last ping is older than 60s (Redis sorted set), marks them offline, and closes their pending offers.
+- An offline rider keeps orders they already accepted; only pending offers are taken back.
+- Known gap: a dispatch that reserved a slot just before the rider went offline may create one offer after the offline cleanup. It closes at its 30s timeout.
