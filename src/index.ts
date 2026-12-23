@@ -5,6 +5,7 @@ import "./schema"
 import authRouter from "./routes/auth"
 import restaurantRouter from "./routes/restaurants"
 import orderRouter from "./routes/orders"
+import {redis} from "./redis"
 
 const app = express()
 app.use(express.json())
@@ -17,7 +18,8 @@ app.use("/api/orders",orderRouter)
 app.get("/health",(req,res)=>{
     res.json({
         status: "ok",
-        db: mongoose.connection.readyState === 1 ? "up" : "down"
+        db: mongoose.connection.readyState === 1 ? "up" : "down",
+        redis: redis.status === "ready" ? "up" : "down"
     })
 })
 

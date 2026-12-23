@@ -57,3 +57,11 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - The status change is one conditional update (`status` must still equal what I read), so two simultaneous changes can't both win.
 - Ownership is checked separately (access.ts): customer = own orders, restaurant = own restaurant's orders, rider = assigned orders.
 
+## D6: Dispatch = nearest by ETA, Redis GEO, expanding radius
+
+**Choice:** candidates from GEOSEARCH around the restaurant (2, 5, 10 km), filtered by online and free slot, ranked by ETA then fewest active orders. One offer at a time, 30s expiry, next-best rider on expiry. Waiting orders served oldest first.
+- From Uber's matching write-up: rank by ETA, not raw distance; search neighbours as well as the same area; batching is a later improvement.
+- From Zomato's write-up: dispatch is its own module; every state change is an event.
+- H3 hexagons: not in code. GEO gives the same candidate search with less state to keep correct; H3 is the sharding plan at scale.
+**Trade-off:** greedy one-order-at-a-time can be worse overall than batching.
+
