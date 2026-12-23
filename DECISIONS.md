@@ -75,3 +75,12 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 **Trade-off:** each ping does one Mongo read to check the rider id belongs to the caller. Fine for 100 riders; at scale I'd cache it.
 **Scaling answer:** latest-only in Redis, batch any history, shard by area (H3 cells).
 
+## D8: Dispatch starts when the restaurant accepts
+
+**Choice:** when an order becomes ACCEPTED, find a rider. Reserve a slot first, then create the offer. If creating the offer fails, give the slot back.
+- Candidates: GEOSEARCH around the restaurant at 2, 5, then 10 km. Skip riders already offered this order. Filter online and free slot.
+- Rank: nearest first, tie-break fewest active orders.
+- Reserve: `updateOne` with online and `active < capacity` in the filter, then `$inc`. Zero modified = rider just filled up, try the next.
+- The unique partial index stops a second live offer for the same order. If it fires, release the slot just taken.
+- Clocks: accept and the sweeper compare `expiresAt` against the DB's `$$NOW` inside one conditional update, so exactly one wins. The app only stamps the expiry when creating the offer. Skew shifts the window by milliseconds.
+- No rider free: returns "waiting". The retry loop (later) picks the order up again.

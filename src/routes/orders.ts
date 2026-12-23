@@ -5,6 +5,7 @@ import { auth, requireRole } from "../middleware"
 import { getOrderFor } from "../access"
 import { transitions } from "../transitions"
 import { createOrderSchema, updateStatusSchema } from "../types/order"
+import {dispatchOrder} from "../dispatch"
 
 const router = Router()
 
@@ -63,6 +64,10 @@ router.post("/:id/status", auth, async (req, res) => {
 
     await Event.create({ orderId: order._id, type: body.status, data: { by: user.id } })
 
+    // a failed dispatch must not fail the request, the retry loop picks the order up later
+    if(body.status === "ACCEPTED"){
+        await dispatchOrder(updated.id).catch((e)=> console.error("dispatch failed: ",e))
+    }
     res.json(updated)
 })
 
