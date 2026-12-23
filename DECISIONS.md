@@ -84,3 +84,7 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - The unique partial index stops a second live offer for the same order. If it fires, release the slot just taken.
 - Clocks: accept and the sweeper compare `expiresAt` against the DB's `$$NOW` inside one conditional update, so exactly one wins. The app only stamps the expiry when creating the offer. Skew shifts the window by milliseconds.
 - No rider free: returns "waiting". The retry loop (later) picks the order up again.
+
+## D9: Accept and decline are single conditional updates
+**Choice:** accept = one update that needs status PENDING, my rider id, and `expiresAt > $$NOW`. Zero rows = 409. Decline = one update that needs status PENDING; the winner releases the slot once and asks the next rider.
+**Why:** two simultaneous accepts, or an accept after the timeout, can never both succeed. The database decides, not the app.
