@@ -47,3 +47,13 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 **Trade-off:** no refresh tokens or logout. A 1-day token is enough for this project.
 
+## D5: State machine as one data table
+**Choice:** one `transitions` table: current status, then next status, then the roles allowed to trigger it. No scattered `if` checks.
+- PLACED -> ACCEPTED (restaurant) | CANCELLED (customer, restaurant, admin)
+- ACCEPTED -> READY (restaurant) | CANCELLED (customer, restaurant, admin)
+- READY -> PICKED_UP (rider) | CANCELLED (admin)
+- PICKED_UP -> DELIVERED (rider)
+- Invalid move = 409 CONFLICT. Valid move by the wrong role = 403 FORBIDDEN.
+- The status change is one conditional update (`status` must still equal what I read), so two simultaneous changes can't both win.
+- Ownership is checked separately (access.ts): customer = own orders, restaurant = own restaurant's orders, rider = assigned orders.
+

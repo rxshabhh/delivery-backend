@@ -3,10 +3,14 @@ import mongoose from "mongoose"
 import {notFound,errorHandler} from "./errors"
 import "./schema"
 import authRouter from "./routes/auth"
+import restaurantRouter from "./routes/restaurants"
+import orderRouter from "./routes/orders"
 
 const app = express()
 app.use(express.json())
 app.use("/api/auth",authRouter)
+app.use("/api/restaurants",restaurantRouter)
+app.use("/api/orders",orderRouter)
 
 // routes
 
