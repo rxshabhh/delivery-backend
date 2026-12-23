@@ -8,3 +8,8 @@
 **Cause:** the Atlas IP access list only had my two home IPs, so Render's IPs were blocked. My home IP had also changed.
 **Fix:** added 0.0.0.0/0 to Atlas Network Access. Connections still need the DB username and password.
 **Lesson:** the app exits with a clear error when Mongo is down (`process.exit(1)`), so the cause was visible in the Render logs within a minute.
+
+## B3: req.params.id type error
+**Symptom:** TypeScript rejected `getOrderFor(user, req.params.id)`.
+**Cause:** this @types/express version types route params as `string | string[] | undefined`.
+**Fix:** cast with `as string`. Safe because the route path is `/:id`, which is always one string.
