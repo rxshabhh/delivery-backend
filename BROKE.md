@@ -18,3 +18,23 @@
 **Symptom:** /online returned true, then /location returned 409.
 **Cause:** REDIS_URL used a restricted Redis user (NOPERM on GEOADD). ioredis pipeline().exec() resolves with per-command errors instead of throwing, so the failed write was silent.
 **Fix:** use the full-access Redis credentials, and wrap pipelines in execOrThrow so any failed command becomes a 500.
+
+## B5: Race test cleanup hook timed out
+**Symptom:** `bun test` showed 2 passing tests and one "(unnamed)" failure: "a beforeEach/afterEach hook timed out".
+**Cause:** the `afterAll` cleanup cancelled 21 orders one after another. Each cancel makes several DB calls, so the total passed Bun's default 5-second hook timeout. The two real tests had already passed.
+**Fix:** cancel the orders in parallel with `Promise.all` and set an explicit 60 second timeout on the hook.
+
+## B6: Old events had no reason
+**Symptom:** `OFFER_EXPIRED` events in Atlas showed only `riderId` with no `reason`.
+**Cause:** those events were written by the first version of `expireOffer` in `sweeper.ts`, before it moved to `capacity.ts` and learned about reasons (timeout, order_cancelled, rider_offline).
+**Fix:** none needed for new events. Filter with `{ "data.reason": { $exists: true } }` to see the current ones.
+
+## B7: Stale offers blocked testing and held rider slots
+**Symptom:** after running dispatch tests, the rider's offer list was empty and new orders got no offer.
+**Cause:** an offer that nobody accepts stayed PENDING in the DB, and kept the rider's slot reserved (`active: 2` on a capacity of 2). The list endpoint hides expired offers, and dispatch saw a full rider. Nothing released the slot, because the expiry sweeper didn't exist yet.
+**Fix:** added the sweeper. Every 2 seconds it flips overdue offers to EXPIRED with one conditional update, frees the slot, and re-offers the order. It also retries waiting orders oldest first.
+
+## B8: Rider routes returned 404 "Route not found"
+**Symptom:** every call to `/api/riders/...` returned `NOT_FOUND`.
+**Cause:** `riders.ts` was imported in `index.ts`, but the line `app.use("/api/riders", riderRouter)` was missing, so Express never mounted it.
+**Fix:** added the mount line above `notFound`. Lesson: when a route 404s, check the mount before the handler.
