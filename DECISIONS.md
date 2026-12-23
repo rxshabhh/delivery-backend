@@ -65,3 +65,13 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - H3 hexagons: not in code. GEO gives the same candidate search with less state to keep correct; H3 is the sharding plan at scale.
 **Trade-off:** greedy one-order-at-a-time can be worse overall than batching.
 
+## D7: Rider location lives in Redis only
+
+**Choice:** `riders:geo` (GEO) holds the latest position of online riders. `riders:seen` (sorted set, score = last ping time) says who is online and since when. A location ping writes both in one pipeline and never touches Mongo.
+- Going online adds the rider; going offline (or 60s silence) removes them.
+- Mongo `Rider.online` is the flag dispatch checks while reserving capacity, so a rider can't get an order after going offline.
+- No location history. If I needed it, I'd batch it.
+
+**Trade-off:** each ping does one Mongo read to check the rider id belongs to the caller. Fine for 100 riders; at scale I'd cache it.
+**Scaling answer:** latest-only in Redis, batch any history, shard by area (H3 cells).
+

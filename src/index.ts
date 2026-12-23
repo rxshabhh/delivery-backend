@@ -6,12 +6,14 @@ import authRouter from "./routes/auth"
 import restaurantRouter from "./routes/restaurants"
 import orderRouter from "./routes/orders"
 import {redis} from "./redis"
+import riderRouter from "./routes/riders"
 
 const app = express()
 app.use(express.json())
 app.use("/api/auth",authRouter)
 app.use("/api/restaurants",restaurantRouter)
 app.use("/api/orders",orderRouter)
+app.use("/api/riders",riderRouter)
 
 // routes
 

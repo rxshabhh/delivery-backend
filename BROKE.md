@@ -13,3 +13,8 @@
 **Symptom:** TypeScript rejected `getOrderFor(user, req.params.id)`.
 **Cause:** this @types/express version types route params as `string | string[] | undefined`.
 **Fix:** cast with `as string`. Safe because the route path is `/:id`, which is always one string.
+
+## B4: Rider "online" succeeded but location said "Go online first"
+**Symptom:** /online returned true, then /location returned 409.
+**Cause:** REDIS_URL used a restricted Redis user (NOPERM on GEOADD). ioredis pipeline().exec() resolves with per-command errors instead of throwing, so the failed write was silent.
+**Fix:** use the full-access Redis credentials, and wrap pipelines in execOrThrow so any failed command becomes a 500.

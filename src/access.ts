@@ -34,3 +34,22 @@ export async function getOrderFor(user: AuthUser, orderId: string){
 
     throw new AppError(403,"FORBIDDEN","This is not your order")
 }
+
+// loads the rider and checks this user owns it (admin can touch any)
+export async function getRiderFor(user: AuthUser, riderId: string){
+
+    if(!mongoose.isValidObjectId(riderId)){
+        throw new AppError(404,"NOT_FOUND","Rider not found")
+    }
+
+    const rider = await Rider.findById(riderId)
+    if(!rider){
+        throw new AppError(404,"NOT_FOUND","Rider not found")
+    }
+
+    if(user.role === "admin" || rider.userId.toString() === user.id){
+        return rider
+    }
+
+    throw new AppError(403,"FORBIDDEN","This is not your rider account")
+}

@@ -57,13 +57,13 @@ const riderSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
-    lastSeen:{
-        type: Date
-    }
+    // lastSeen:{
+    //     type: Date
+    // }
 },{timestamps:true})
 
 // sweeper finds silent riders
-riderSchema.index({ online: 1, lastSeen: 1 })
+//riderSchema.index({ online: 1, lastSeen: 1 })
 
 const orderSchema = new mongoose.Schema({
     customerId:{
