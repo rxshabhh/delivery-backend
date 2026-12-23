@@ -3,8 +3,10 @@ import jwt from "jsonwebtoken"
 import { User, Rider } from "../schema"
 import { AppError } from "../errors"
 import { registerSchema, loginSchema } from "../types/auth"
+import {auth} from "../middleware"
 
 const router = Router()
+
 
 function makeToken(user: { id: string, role: string }) {
     return jwt.sign({ sub: user.id, role: user.role }, process.env.JWT_SECRET!, { expiresIn: "1d" })
@@ -46,6 +48,10 @@ router.post("/login", async (req, res) => {
         token: makeToken(user),
         user: { id: user.id, name: user.name, email: user.email, role: user.role }
     })
+})
+
+router.get("/me",auth,(req,res)=>{
+    res.json(res.locals.user)
 })
 
 export default router
