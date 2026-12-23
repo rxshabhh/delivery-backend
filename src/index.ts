@@ -7,6 +7,7 @@ import restaurantRouter from "./routes/restaurants"
 import orderRouter from "./routes/orders"
 import {redis} from "./redis"
 import riderRouter from "./routes/riders"
+import {startSweeper} from "./sweeper"
 
 const app = express()
 app.use(express.json())
@@ -33,6 +34,7 @@ app.use(errorHandler)
 async function main(){
     await mongoose.connect(process.env.MONGODB_URL!)
     await mongoose.syncIndexes()
+    startSweeper()
     app.listen(process.env.PORT || 3000)
 }
 

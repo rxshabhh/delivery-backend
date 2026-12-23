@@ -88,3 +88,12 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 ## D9: Accept and decline are single conditional updates
 **Choice:** accept = one update that needs status PENDING, my rider id, and `expiresAt > $$NOW`. Zero rows = 409. Decline = one update that needs status PENDING; the winner releases the slot once and asks the next rider.
 **Why:** two simultaneous accepts, or an accept after the timeout, can never both succeed. The database decides, not the app.
+
+## D10: The sweeper is the source of truth for expiry and retries
+
+**Choice:** every 2 seconds one sweep (a) expires PENDING offers whose `expiresAt <= $$NOW`, frees the slot and re-dispatches, (b) re-dispatches ACCEPTED orders with no rider, oldest first.
+- `expireOffer` is one conditional update (PENDING to EXPIRED). Only the caller that flips it releases the slot, so running it twice or from two app instances can't double-release.
+- A BullMQ delayed job (added later) calls the same function at exactly 30s. If Redis loses the job, the sweeper still catches the offer.
+- Waiting orders are tried oldest first and none is skipped, so a far order can't block the line.
+
+**Trade-off:** up to 2s expiry lag from the sweeper alone. Slot release is two writes (flip status, then decrement); a crash between them leaks a slot. Later, a reconciler could recompute `active` from offers and orders.
