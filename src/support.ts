@@ -10,7 +10,7 @@ function clean(v?: string){
     return (v ?? "").trim().replace(/^["']|["']$/g, "").trim()
 }
 export const llmConfigured = () => clean(process.env.GROQ_API_KEY).length > 0
-const modelName = () => clean(process.env.GROQ_MODEL) || "llama-3.3-70b-versatile"
+const modelName = () => clean(process.env.GROQ_MODEL) || "openai/gpt-oss-20b"
 const MAX_TURNS = 6
 
 const SYSTEM = `You are a delivery support assistant.

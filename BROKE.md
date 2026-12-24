@@ -60,3 +60,9 @@
 **Symptom:** with 300 orders and 100 riders some orders were not finished after 2 minutes, although nothing was wrong with the data.
 **Cause:** measured each store alone: Mongo stayed at about 100-140 ops/s with 10 or 80 parallel requests, Redis did 634. Riders polling for offers and re-reading facts that never change used most of the Mongo budget.
 **Fix:** a Redis flag answers empty offer polls without Mongo, rider and restaurant ownership is cached in memory, the rider search is one query instead of up to four, and the sweeper works in batches of 10. The full run then passed every check.
+
+
+## B13: Support endpoint returned 502 on Render but worked locally
+**Symptom:** `/api/support/ask` worked on my machine and returned `502 LLM_ERROR` on the live server.
+**Cause:** the default model name in the code was not available on my Groq account. Locally `GROQ_MODEL` was set in `.env`, so the bad default was never used. Render did not have that variable. The error hid the reason, so a wrong key was suspected first.
+**Fix:** the 502 now includes the upstream status, which showed 404 (model not found) and not 401 (bad key). The default is now a model the account has.

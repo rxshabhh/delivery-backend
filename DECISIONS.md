@@ -133,7 +133,7 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 ## D14: Support assistant = LLM with 3 read-only tools, delay reason computed in code
 
-**Choice:** `POST /api/support/ask` runs a small tool loop on a Groq-hosted Llama model. The tools are `get_order`, `get_rider_status` and `get_order_events`. The system prompt says to answer only from tool results. The response returns the answer, the tool-call trace and the delay reason.
+**Choice:** `POST /api/support/ask` runs a small tool loop on a Groq-hosted model (`openai/gpt-oss-20b`). The tools are `get_order`, `get_rider_status` and `get_order_events`. The system prompt says to answer only from tool results. The response returns the answer, the tool-call trace and the delay reason.
 - The delay reason is NOT decided by the model. `classifyDelay` (src/delay.ts) reads event timestamps and returns `payment_pending`, `restaurant_slow`, `no_rider_available`, `rider_slow` or null. The result comes back inside a tool result, so the model only phrases it.
 - Every tool call re-runs `getOrderFor`, so a prompt-injected order id still gets a 403, not someone else's data. Order and rider ids are stripped from the event details.
 - The model name is the `GROQ_MODEL` env var, so changing provider only touches `src/support.ts`.

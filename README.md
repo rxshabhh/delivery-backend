@@ -21,7 +21,7 @@ Food delivery backend: orders, restaurants, riders, dispatch, payments webhook, 
 | JWT_SECRET | signs login tokens |
 | WEBHOOK_SECRET | verifies payment webhook signatures |
 | GROQ_API_KEY | support assistant |
-| GROQ_MODEL | optional, defaults to a Llama model |
+| GROQ_MODEL | optional, default `openai/gpt-oss-20b` |
 | RIDER_SPEED_KMH | optional, ETA speed, default 25 |
 | RATE_LIMIT_PER_MIN | optional, requests per minute per user, default 600, `0` = off |
 | SIM_TOKEN | optional, requests with this value in `X-Sim-Token` skip the rate limit |
@@ -51,4 +51,4 @@ There is no seed data. Register users with `POST /api/auth/register` with role `
 
 - **Building:** I used Claude (Claude Code) as a coding assistant. It drafted most of the routes, schemas and tests, and I typed them in, ran every test, and debugged the failures (see BROKE.md). It wrote these directly into the project: the idempotency key, rate limiter, OpenAPI docs, eval endpoint, load simulator, the load-test fixes (B11, B12) and ARCHITECTURE.md. I made the stack choices (TypeScript, Express, Bun, MongoDB, Redis) and the design calls recorded in DECISIONS.md.
 
-- **At runtime:** the support endpoint (`POST /api/support/ask`) calls a Llama model hosted on Groq. It is limited to 3 read-only tools and cannot change any data. The delay reason is computed by code, not by the model.
+- **At runtime:** the support endpoint (`POST /api/support/ask`) calls the `openai/gpt-oss-20b` model hosted on Groq. It is limited to 3 read-only tools and cannot change any data. The delay reason is computed by code, not by the model.
