@@ -65,11 +65,12 @@ Every contested change is one conditional update, and the database picks the win
 
 ## Load test
 
-`bun scripts/simulate.ts` against a local server using the free Atlas and Upstash tiers: 300 orders over 20 s, 100 riders with 2 slots each, about 5% cancelled.
+`BASE_URL=<live url> bun scripts/simulate.ts` against the deployed server on free Render, Atlas and Upstash tiers: 300 orders over 20 s, 100 riders with 2 slots each, about 5% cancelled.
 
-- 300 of 300 orders ended correctly (286 delivered, 14 cancelled). No rider went above 2 orders, no slot leaked, no 5xx.
-- Order to delivered: p50 81 s, p95 102 s, including 1 to 3 s of simulated cooking.
-- It is slow at this load: reading an order took 3.9 s at p50 and changing a status 9.1 s. The limit is the free MongoDB tier, about 100-140 operations per second.
+- 300 of 300 orders ended correctly (285 delivered, 15 cancelled). No rider went above 2 orders, no slot leaked, no 5xx.
+- Order to delivered: p50 78 s, p95 100 s, including 1 to 3 s of simulated cooking.
+- It is slow at this load: reading an order took 3.7 s at p50 and changing a status 9.4 s. The limit is the free MongoDB tier, about 100-140 operations per second.
+- With 30 orders and 10 riders the same calls took 0.3 s and 0.7 s.
 
 ## What I would do next
 

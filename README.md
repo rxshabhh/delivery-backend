@@ -32,7 +32,9 @@ Food delivery backend: orders, restaurants, riders, dispatch, payments webhook, 
 `bun scripts/simulate.ts` runs 300 orders and 100 riders and checks the results. Set `BASE_URL` for another server. It creates real rows, so use a separate database. Results are in [ARCHITECTURE.md](ARCHITECTURE.md#load-test).
 
 ## Accounts
-There is no seed data. Register users with `POST /api/auth/register` with role `customer`, `restaurant` or `rider`. Admin accounts can't be created through the API.
+Demo logins, all with password `demo-password`: `customer@demo.test`, `restaurant@demo.test`, `rider@demo.test`. `bun scripts/seed.ts` creates them.
+
+You can also register with `POST /api/auth/register`. Admins can't register: the seed script makes one only when `SEED_ADMIN_PASSWORD` is set, and that password is not published.
 
 ## What works
 - Auth, roles, ownership checks. State machine for orders.
@@ -51,4 +53,5 @@ There is no seed data. Register users with `POST /api/auth/register` with role `
 
 - **Building:** I used Claude (Claude Code) as a coding assistant. It drafted most of the routes, schemas and tests, and I typed them in, ran every test, and debugged the failures (see BROKE.md). It wrote these directly into the project: the idempotency key, rate limiter, OpenAPI docs, eval endpoint, load simulator, the load-test fixes (B11, B12) and ARCHITECTURE.md. I made the stack choices (TypeScript, Express, Bun, MongoDB, Redis) and the design calls recorded in DECISIONS.md.
 
+- **What the AI got wrong:** its rider search only looked at ACCEPTED orders, so an order that became READY first was stuck forever (B11, found by the load simulation). It also set a default Groq model that my account doesn't have, which broke support on the live server only (B13).
 - **At runtime:** the support endpoint (`POST /api/support/ask`) calls the `openai/gpt-oss-20b` model hosted on Groq. It is limited to 3 read-only tools and cannot change any data. The delay reason is computed by code, not by the model.

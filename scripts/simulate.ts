@@ -97,6 +97,9 @@ async function setup(){
 // ---------- rider agents ----------
 let stopRiders = false
 const riderJobs: Promise<void>[] = []
+const winners = new Map<string, Set<string>>()        // order -> riders whose accept succeeded
+const searchStarted = new Map<string, number>()       // order -> when the restaurant accepted it
+const riderFound = new Map<string, number>()          // order -> when a rider accepted it
 
 // accepted order: wait for READY, pick up, deliver
 async function carry(rider: Rider, orderId: string){
@@ -123,7 +126,12 @@ async function riderAgent(rider: Rider){
         if(offers.status === 200){
             for(const offer of offers.data){
                 const acc = await api("POST", `/api/riders/${rider.id}/offers/${offer._id}/accept`, rider.token)
-                if(acc.status === 200) riderJobs.push(carry(rider, offer.orderId))
+                if(acc.status === 200){
+                    const won = winners.get(offer.orderId) ?? new Set<string>()
+                    winners.set(offer.orderId, won.add(rider.id))
+                    riderFound.set(offer.orderId, Date.now())
+                    riderJobs.push(carry(rider, offer.orderId))
+                }
             }
         }
         if(Date.now() - lastPing > 15_000){
@@ -182,6 +190,7 @@ async function orderFlow(i: number){
     }
     const id = placed.data._id as string
 
+    searchStarted.set(id, Date.now())
     await api("POST", `/api/orders/${id}/status`, rest.token, { status: "ACCEPTED" })
 
     if(wantCancel){
@@ -250,6 +259,10 @@ const maxActive = Math.max(0, ...riders.map((r) => r.maxActive))
 const replays = results.filter((r) => r.replayOk !== null)
 const doneMs = results.filter((r) => r.final === "DELIVERED").map((r) => r.ms).sort((a, b) => a - b)
 
+const doubles = [...winners.values()].filter((w) => w.size > 1).length
+const waited = [...searchStarted].filter(([id, t]) => (riderFound.get(id) ?? 0) - t > 10_000).length
+
+console.log(`\n${doubles} double assignments, ${waited} orders waited more than 10s for a rider, ${delivered} served`)
 console.log("\n=== orders ===")
 console.log(`placed ${results.length}/${N_ORDERS}, delivered ${delivered}, cancelled ${cancelled}, wrong end state ${wrongEnd.length}`)
 if(doneMs.length) console.log(`order -> delivered: p50 ${(pct(doneMs, 0.5) / 1000).toFixed(1)}s, p95 ${(pct(doneMs, 0.95) / 1000).toFixed(1)}s, max ${(doneMs[doneMs.length - 1]! / 1000).toFixed(1)}s`)
@@ -273,6 +286,7 @@ for(const [k, n] of bad) console.log(`${n} x ${k}`)
 console.log("\n=== checks ===")
 const checks: [string, boolean][] = [
     ["every order was placed", results.length === N_ORDERS && results.every((r) => !r.final.startsWith("PLACE_FAILED"))],
+    ["no order was won by two riders", doubles === 0],
     ["every order ended DELIVERED or CANCELLED as intended", wrongEnd.length === 0],
     [`no rider ever had more than ${CAPACITY} active orders (max seen ${maxActive})`, maxActive <= CAPACITY],
     ["every rider is back to 0 active orders (no leaked slots)", leaked === 0],

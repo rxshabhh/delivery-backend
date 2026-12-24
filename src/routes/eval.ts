@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto"
 import { User, Restaurant, Rider } from "../schema"
 import { AppError } from "../errors"
 import { makeToken } from "./auth"
+import { hashPassword } from "../password"
 
 // Only mounted when EVAL_MODE=true. The real contract of this endpoint is unknown (see DECISIONS D17),
 // so this is our own version: it makes (or reuses) a fixed set of test actors and returns their tokens.
@@ -52,7 +53,7 @@ router.get("/actors", async (req, res) => {
     const restaurants = Math.min(Number(req.query.restaurants) || 5, 100)
     const riders = Math.min(Number(req.query.riders) || 100, 1000)
 
-    const passwordHash = await Bun.password.hash(PASSWORD)
+    const passwordHash = await hashPassword(PASSWORD)
     const idx = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
 
     const c = await pool(idx(customers), 8, async (i) => {

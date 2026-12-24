@@ -4,6 +4,7 @@ import { User, Rider } from "../schema"
 import { AppError } from "../errors"
 import { registerSchema, loginSchema } from "../types/auth"
 import {auth} from "../middleware"
+import { hashPassword } from "../password"
 
 const router = Router()
 
@@ -14,7 +15,7 @@ export function makeToken(user: { id: string, role: string }) {
 
 router.post("/register", async (req, res) => {
     const body = registerSchema.parse(req.body)
-    const passwordHash = await Bun.password.hash(body.password)
+    const passwordHash = await hashPassword(body.password)
 
     try {
         const user = await User.create({
