@@ -119,3 +119,24 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - Amount must equal `order.total` exactly (integers in paise), else 422.
 
 **Trade-off:** a crash between marking paid and storing the event id is safe, because a retry just marks paid again (no change) and then stores the id. A second payment for an already-paid order is ignored; refunding is out of scope.
+
+## D13: Tracking = SSE that polls every 2s, ETA from straight-line distance
+
+**Choice:** `GET /api/orders/:id/track` is Server-Sent Events. Each open stream re-reads the order and the rider's latest position (Redis GEOPOS) every 2s and writes an event only when the payload changed.
+- ETA = straight-line (haversine) distance / `RIDER_SPEED_KMH` (default 25). Before pickup it includes the leg rider -> restaurant -> customer, after pickup rider -> customer.
+- Ownership check runs before the stream starts. Same bearer-token auth as every other route (browser EventSource can't send headers; curl and fetch can).
+- Stream ends itself on DELIVERED or CANCELLED. Heartbeat comment every ~14s keeps proxies from dropping it.
+
+**Trade-off:** polling per connection costs one DB read and one Redis read per open stream every 2s: fine for hundreds of streams. At scale: publish changes to Redis pub/sub and let streams subscribe.
+**Known gap:** straight-line distance ignores roads. A rider who goes offline has no position, so ETA is null.
+
+
+## D14: Support assistant = LLM with 3 read-only tools, delay reason computed in code
+
+**Choice:** `POST /api/support/ask` runs a small tool loop on a Groq-hosted Llama model. The tools are `get_order`, `get_rider_status` and `get_order_events`. The system prompt says to answer only from tool results. The response returns the answer, the tool-call trace and the delay reason.
+- The delay reason is NOT decided by the model. `classifyDelay` (src/delay.ts) reads event timestamps and returns `payment_pending`, `restaurant_slow`, `no_rider_available`, `rider_slow` or null. The result comes back inside a tool result, so the model only phrases it.
+- Every tool call re-runs `getOrderFor`, so a prompt-injected order id still gets a 403, not someone else's data. Order and rider ids are stripped from the event details.
+- The model name is the `GROQ_MODEL` env var, so changing provider only touches `src/support.ts`.
+
+**Trade-off:** thresholds (accept 10 min, prep 20, dispatch 2, pickup 10, transit 30) are my guesses, kept in one `LIMITS` object. A small model can emit a bad tool call. The loop turns that into a tool error or a 502 `LLM_ERROR`, never a crash.
+**Known gap:** `delayReason` is only filled when the model calls `get_order_events`.
