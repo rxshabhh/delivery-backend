@@ -8,8 +8,10 @@ import orderRouter from "./routes/orders"
 import {redis} from "./redis"
 import riderRouter from "./routes/riders"
 import {startSweeper} from "./sweeper"
+import webhookRouter from "./routes/webhooks"
 
 const app = express()
+app.use("/api/webhooks",webhookRouter) // comes before as it needs raw body
 app.use(express.json())
 app.use("/api/auth",authRouter)
 app.use("/api/restaurants",restaurantRouter)

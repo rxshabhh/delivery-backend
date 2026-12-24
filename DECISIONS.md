@@ -108,3 +108,14 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - Silent riders: the sweeper finds riders whose last ping is older than 60s (Redis sorted set), marks them offline, and closes their pending offers.
 - An offline rider keeps orders they already accepted; only pending offers are taken back.
 - Known gap: a dispatch that reserved a slot just before the rider went offline may create one offer after the offline cleanup. It closes at its 30s timeout.
+
+## D12: Webhook = Stripe pattern, verified on the raw bytes
+
+**Choice:** signature = HMAC-SHA256(secret, "<t>.<raw body>"), header `X-Signature: t=...,v1=...`.
+- The route reads the body as raw bytes. Parsing JSON first and re-serializing could change the bytes and break the signature, and it would let a tampered body through a lax check.
+- `crypto.timingSafeEqual` for the compare (after a length check, because it throws on different lengths).
+- Timestamp more than 5 minutes away from now is rejected, so a captured request can't be replayed later.
+- Order of work: check the order and amount, mark paid with a conditional update (PENDING to PAID, so repeating it is harmless), then store the event id in a collection with a unique index. A repeated event id is a no-op.
+- Amount must equal `order.total` exactly (integers in paise), else 422.
+
+**Trade-off:** a crash between marking paid and storing the event id is safe, because a retry just marks paid again (no change) and then stores the id. A second payment for an already-paid order is ignored; refunding is out of scope.

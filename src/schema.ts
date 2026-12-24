@@ -157,9 +157,18 @@ const eventSchema = new mongoose.Schema({
     }
 },{timestamps:true})
 
+const webhookEventSchema = new mongoose.Schema({
+    eventId:{
+        type: String,
+        required: true,
+        unique: true
+    }
+},{timestamps:true})
+
 export const User = mongoose.model("User",userSchema)
 export const Restaurant = mongoose.model("Restaurant",restaurantSchema)
 export const Rider = mongoose.model("Rider",riderSchema)
 export const Order = mongoose.model("Order",orderSchema)
 export const Offer = mongoose.model("Offer",offerSchema)
 export const Event = mongoose.model("Event",eventSchema)
+export const WebhookEvent = mongoose.model("WebhookEvent",webhookEventSchema)
