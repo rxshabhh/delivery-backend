@@ -51,6 +51,18 @@ export const errorHandler : ErrorRequestHandler = (err,req,res,next)=>{
         return
     }
 
+        // express.json() throws this when the body isn't valid JSON
+    if((err as any)?.type === "entity.parse.failed"){
+        res.status(400).json({
+            error:{
+                code:"BAD_JSON",
+                message:"Request body is not valid JSON"
+            }
+        })
+
+        return
+    }
+
     console.error(err)
     res.status(500).json({
         error:{

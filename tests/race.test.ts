@@ -47,10 +47,14 @@ beforeAll(async () => {
 },30000)
 
 afterAll(async () => {
-    // cancel everything so the rider's slots come back
-    await Promise.all(orderIds.map((id) =>
-        api("POST", `/api/orders/${id}/status`, cust, { status: "CANCELLED" })
-    ))
+    // cancel everything so the rider's slots come back; one at a time, and never fail the run on cleanup
+    for(const id of orderIds){
+        try {
+            await api("POST", `/api/orders/${id}/status`, cust, { status: "CANCELLED" })
+        } catch(e) {
+            console.warn("cleanup failed for", id)
+        }
+    }
 }, 60000)
 
 async function placeOrder(){

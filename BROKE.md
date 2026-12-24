@@ -38,3 +38,15 @@
 **Symptom:** every call to `/api/riders/...` returned `NOT_FOUND`.
 **Cause:** `riders.ts` was imported in `index.ts`, but the line `app.use("/api/riders", riderRouter)` was missing, so Express never mounted it.
 **Fix:** added the mount line above `notFound`. Lesson: when a route 404s, check the mount before the handler.
+
+
+## B9: Malformed JSON returned 500 instead of 400
+**Symptom:** sending a broken body (for example `{\`) returned `500 INTERNAL`, and the server log showed a `SyntaxError` stack trace.
+**Cause:** `express.json()` throws an error with `type: "entity.parse.failed"` before any route runs. `errorHandler` only knew `AppError` and `ZodError`, so it fell through to the 500 branch.
+**Fix:** added a branch that maps `entity.parse.failed` to `400 BAD_JSON`. Found by accident, when PowerShell mangled the quotes in a curl command.
+
+
+## B10: Race test cleanup failed with ECONNRESET
+**Symptom:** `bun test` showed 21 passes and one failure marked "(unnamed)". The race tests themselves passed, but the cleanup hook failed with `ECONNRESET` on a cancel request.
+**Cause:** the `afterAll` hook cancelled all ~20 orders at the same moment. One connection to the server was dropped under that burst, and the hook threw, which failed the whole run.
+**Fix:** cancel the orders one at a time, and catch errors so a failed cleanup logs a warning and doesn't fail the run. The rider's slots still come back, because the sweeper and the cancel path release them.
