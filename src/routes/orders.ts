@@ -1,8 +1,9 @@
 import { Router } from "express"
-import { Order, Restaurant, Event, Rider } from "../schema"
+import { createHash } from "node:crypto"
+import { Order, Event, Rider, IdempotencyKey } from "../schema"
 import { AppError } from "../errors"
 import { auth, requireRole } from "../middleware"
-import { getOrderFor } from "../access"
+import { getOrderFor, getRestaurant } from "../access"
 import { transitions } from "../transitions"
 import { createOrderSchema, updateStatusSchema } from "../types/order"
 import { dispatchOrder } from "../dispatch"
@@ -10,30 +11,74 @@ import { closePendingOffers } from "../capacity"
 import {redis, GEO_KEY} from "../redis"
 import {etaSeconds, type Point} from "../geo"
 
+const DISPATCH_WAIT_MS = 1000
+
 const router = Router()
 
 router.post("/", auth, requireRole("customer"), async (req, res) => {
     const body = createOrderSchema.parse(req.body)
+    const customerId = res.locals.user.id as string
 
-    const restaurant = await Restaurant.findById(body.restaurantId)
-    if(!restaurant){
-        throw new AppError(404,"NOT_FOUND","Restaurant not found")
+    // Idempotency-Key: the unique index lets only one request claim a key
+    const key = req.header("Idempotency-Key")
+    let claimed = false
+    if(key){
+        if(key.length > 200){
+            throw new AppError(400,"VALIDATION_ERROR","Idempotency-Key is too long")
+        }
+        const bodyHash = createHash("sha256").update(JSON.stringify(body)).digest("hex")
+        try{
+            await IdempotencyKey.create({ customerId, key, bodyHash })
+            claimed = true
+        }catch(e: any){
+            if(e.code !== 11000) throw e
+            const existing = await IdempotencyKey.findOne({ customerId, key })
+            if(!existing){
+                throw new AppError(409,"CONFLICT","Try again")
+            }
+            if(existing.bodyHash !== bodyHash){
+                throw new AppError(422,"IDEMPOTENCY_MISMATCH","This Idempotency-Key was already used with a different request body")
+            }
+            if(!existing.orderId){
+                throw new AppError(409,"CONFLICT","A request with this Idempotency-Key is still being processed")
+            }
+            const prior = await Order.findById(existing.orderId)
+            res.setHeader("Idempotent-Replayed","true")
+            res.status(200).json(prior)
+            return
+        }
     }
 
-    // total is computed here, never trusted from the client
-    const total = body.items.reduce((sum, item) => sum + item.price * item.qty, 0)
+    try{
+        const restaurant = await getRestaurant(body.restaurantId)
+        if(!restaurant){
+            throw new AppError(404,"NOT_FOUND","Restaurant not found")
+        }
 
-    const order = await Order.create({
-        customerId: res.locals.user.id,
-        restaurantId: restaurant._id,
-        items: body.items,
-        total,
-        deliveryLoc: body.deliveryLoc
-    })
+        // total is computed here, never trusted from the client
+        const total = body.items.reduce((sum, item) => sum + item.price * item.qty, 0)
 
-    await Event.create({ orderId: order._id, type: "PLACED", data: { by: res.locals.user.id } })
+        const order = await Order.create({
+            customerId,
+            restaurantId: body.restaurantId,
+            items: body.items,
+            total,
+            deliveryLoc: body.deliveryLoc
+        })
 
-    res.status(201).json(order)
+        await Event.create({ orderId: order._id, type: "PLACED", data: { by: customerId } })
+        if(claimed){
+            await IdempotencyKey.updateOne({ customerId, key }, { orderId: order._id })
+        }
+
+        res.status(201).json(order)
+    }catch(e){
+        // a failed attempt must not burn the key, the client can retry with it
+        if(claimed){
+            await IdempotencyKey.deleteOne({ customerId, key }).catch(() => {})
+        }
+        throw e
+    }
 })
 
 router.get("/:id", auth, async (req, res) => {
@@ -78,7 +123,9 @@ router.post("/:id/status", auth, async (req, res) => {
 
     // a failed dispatch must not fail the request, the retry loop picks the order up later
     if(body.status === "ACCEPTED"){
-        await dispatchOrder(updated.id).catch((e) => console.error("dispatch failed:", e))
+        const dispatching = dispatchOrder(updated.id).catch((e) => console.error("dispatch failed:", e))
+        // usually the offer is out before we answer; under load the search finishes in the background
+        await Promise.race([dispatching, new Promise((r) => setTimeout(r, DISPATCH_WAIT_MS))])
     }
 
     res.json(updated)
@@ -89,7 +136,7 @@ const POLL_MS = 2000
 router.get("/:id/track", auth, async (req, res) => {
     // ownership first: a bad id or someone else's order gets a normal JSON error
     const order = await getOrderFor(res.locals.user, req.params.id as string)
-    const restaurant = await Restaurant.findById(order.restaurantId)
+    const restaurant = await getRestaurant(order.restaurantId.toString())
     if(!restaurant){
         throw new AppError(404,"NOT_FOUND","Restaurant not found")
     }

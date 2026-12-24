@@ -8,7 +8,7 @@ import {auth} from "../middleware"
 const router = Router()
 
 
-function makeToken(user: { id: string, role: string }) {
+export function makeToken(user: { id: string, role: string }) {
     return jwt.sign({ sub: user.id, role: user.role }, process.env.JWT_SECRET!, { expiresIn: "1d" })
 }
 

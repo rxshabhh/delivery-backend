@@ -3,7 +3,7 @@ import { Rider } from "../schema"
 import { AppError } from "../errors"
 import { auth, requireRole } from "../middleware"
 import { getRiderFor } from "../access"
-import { redis, GEO_KEY, SEEN_KEY, execOrThrow } from "../redis"
+import { redis, GEO_KEY, SEEN_KEY, offerFlag, execOrThrow } from "../redis"
 import { locationSchema } from "../types/riders"
 import mongoose from "mongoose"
 import {Offer, Order,Event} from "../schema"
@@ -61,6 +61,12 @@ router.post("/:id/offline", auth, requireRole("rider"), async (req, res) => {
 // offers waiting for this rider (not expired, by DB time)
 router.get("/:id/offers", auth, requireRole("rider"), async (req, res) => {
     const rider = await getRiderFor(res.locals.user, req.params.id as string)
+
+    // most polls find nothing: answer those from Redis
+    if(!(await redis.exists(offerFlag(rider.id)))){
+        res.json([])
+        return
+    }
 
     const offers = await Offer.find({
         riderId: rider._id,

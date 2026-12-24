@@ -165,6 +165,31 @@ const webhookEventSchema = new mongoose.Schema({
     }
 },{timestamps:true})
 
+// one row per (customer, Idempotency-Key): the unique index lets only one request claim a key
+const idempotencySchema = new mongoose.Schema({
+    customerId:{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        required: true
+    },
+    key:{
+        type: String,
+        required: true
+    },
+    bodyHash:{
+        type: String,
+        required: true
+    },
+    orderId:{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "Order"
+    }
+},{timestamps:true})
+
+idempotencySchema.index({ customerId: 1, key: 1 }, { unique: true })
+// keys are only useful for a day
+idempotencySchema.index({ createdAt: 1 }, { expireAfterSeconds: 86400 })
+
 export const User = mongoose.model("User",userSchema)
 export const Restaurant = mongoose.model("Restaurant",restaurantSchema)
 export const Rider = mongoose.model("Rider",riderSchema)
@@ -172,3 +197,4 @@ export const Order = mongoose.model("Order",orderSchema)
 export const Offer = mongoose.model("Offer",offerSchema)
 export const Event = mongoose.model("Event",eventSchema)
 export const WebhookEvent = mongoose.model("WebhookEvent",webhookEventSchema)
+export const IdempotencyKey = mongoose.model("IdempotencyKey",idempotencySchema)

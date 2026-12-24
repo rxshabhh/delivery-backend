@@ -5,7 +5,12 @@ import { redis, SEEN_KEY } from "./redis"
 import { AppError } from "./errors"
 import { classifyDelay, type DelayReason } from "./delay"
 
-const MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile"
+// env values pasted with quotes or spaces (it happened with REDIS_URL, see B4) still work
+function clean(v?: string){
+    return (v ?? "").trim().replace(/^["']|["']$/g, "").trim()
+}
+export const llmConfigured = () => clean(process.env.GROQ_API_KEY).length > 0
+const modelName = () => clean(process.env.GROQ_MODEL) || "llama-3.3-70b-versatile"
 const MAX_TURNS = 6
 
 const SYSTEM = `You are a delivery support assistant.
@@ -62,9 +67,7 @@ async function runTool(user: AuthUser, name: string, input: any){
     }
 
     if(name === "get_order_events"){
-        const rows = await Event.find({ orderId: order._id }).sort({ createdAt: 1 }).lean()
-        const events = rows.map(e => ({ type: e.type, at: (e as any).createdAt as Date, details: { reason: e.data?.reason, km: e.data?.km } }))
-        const delay = classifyDelay({ status: order.status, paymentStatus: order.paymentStatus, hasRider: !!order.riderId }, events)
+        const { events, delay } = await timeline(order)
         return { events, delay_reason: delay,
             delay_note: delay? "Delay detected, reason: " +delay : "No delay detected. The order is within normal time limits."
          }
@@ -73,11 +76,22 @@ async function runTool(user: AuthUser, name: string, input: any){
     throw new AppError(400, "UNKNOWN_TOOL", "Unknown tool " + name)
 }
 
+// the event timeline plus the code-computed delay reason (the model never decides this)
+async function timeline(order: any){
+    const rows = await Event.find({ orderId: order._id }).sort({ createdAt: 1 }).lean()
+    const events = rows.map(e => ({ type: e.type, at: (e as any).createdAt as Date, details: { reason: e.data?.reason, km: e.data?.km } }))
+    const delay = classifyDelay({ status: order.status, paymentStatus: order.paymentStatus, hasRider: !!order.riderId }, events)
+    return { events, delay }
+}
+
 export async function askSupport(user: AuthUser, orderId: string, question: string){
 
-    await getOrderFor(user, orderId) // clean 404/403 before calling the LLM
+    const order = await getOrderFor(user, orderId) // clean 404/403 before calling the LLM
 
-    const client = new Groq({ apiKey: process.env.GROQ_API_KEY })
+    if(!llmConfigured()){
+        throw new AppError(503, "SUPPORT_UNAVAILABLE", "Support assistant is not configured")
+    }
+    const client = new Groq({ apiKey: clean(process.env.GROQ_API_KEY) })
     const messages: any[] = [
         { role: "system", content: SYSTEM },
         { role: "user", content: `Order id: ${orderId}\nQuestion: ${question}` }
@@ -90,7 +104,7 @@ export async function askSupport(user: AuthUser, orderId: string, question: stri
         for(let turn = 0; turn < MAX_TURNS; turn++){
 
             const res = await client.chat.completions.create({
-                model: MODEL,
+                model: modelName(),
                 messages,
                 tools,
                 tool_choice: "auto",
@@ -109,7 +123,6 @@ export async function askSupport(user: AuthUser, orderId: string, question: stri
                 try {
                     input = JSON.parse(call.function.arguments || "{}")
                     const output: any = await runTool(user, call.function.name, input)
-                    if(call.function.name === "get_order_events") delayReason = output.delay_reason
                     trace.push({ tool: call.function.name, input, output, isError: false })
                     messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(output) })
                 } catch(err) {
@@ -122,10 +135,14 @@ export async function askSupport(user: AuthUser, orderId: string, question: stri
     } catch(err) {
         if(err instanceof Groq.APIError){
             console.error("LLM error", err.status, err.message)
-            throw new AppError(502, "LLM_ERROR", "Support assistant is unavailable right now")
+            // status only (never the key): tells 401 (bad key) from 404 (bad model) from 429 (rate limit)
+            throw new AppError(502, "LLM_ERROR", "Support assistant is unavailable right now", { upstreamStatus: err.status ?? null })
         }
         throw err
     }
+
+    // always filled by the server, whichever tools the model chose to call
+    delayReason = (await timeline(order)).delay
 
     if(!answer) answer = "I could not finish looking into this. Please try again."
     return { answer, delayReason, trace }
