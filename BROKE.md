@@ -50,3 +50,13 @@
 **Symptom:** `bun test` showed 21 passes and one failure marked "(unnamed)". The race tests themselves passed, but the cleanup hook failed with `ECONNRESET` on a cancel request.
 **Cause:** the `afterAll` hook cancelled all ~20 orders at the same moment. One connection to the server was dropped under that burst, and the hook threw, which failed the whole run.
 **Fix:** cancel the orders one at a time, and catch errors so a failed cleanup logs a warning and doesn't fail the run. The rider's slots still come back, because the sweeper and the cancel path release them.
+
+## B11: Orders that became READY before a rider accepted were stuck forever
+**Symptom:** in the load simulation 5 of 30 orders never finished. They were `READY`, had no rider and no offer. The database held 191 such orders from earlier runs.
+**Cause:** `dispatchOrder` and the sweeper only looked at `ACCEPTED` orders. If the kitchen was faster than the rider search, the order left that status and nobody searched for it again. The small tests never hit it because a rider was always free.
+**Fix:** both now treat `ACCEPTED` and `READY` as "needs a rider" (one shared `NEEDS_RIDER` list). A rider who missed an offer can also be asked again after 2 minutes, so an order can't run out of riders.
+
+## B12: Load test was slow because the free MongoDB tier allows about 100-140 operations per second
+**Symptom:** with 300 orders and 100 riders some orders were not finished after 2 minutes, although nothing was wrong with the data.
+**Cause:** measured each store alone: Mongo stayed at about 100-140 ops/s with 10 or 80 parallel requests, Redis did 634. Riders polling for offers and re-reading facts that never change used most of the Mongo budget.
+**Fix:** a Redis flag answers empty offer polls without Mongo, rider and restaurant ownership is cached in memory, the rider search is one query instead of up to four, and the sweeper works in batches of 10. The full run then passed every check.

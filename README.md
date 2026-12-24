@@ -4,7 +4,7 @@ Food delivery backend: orders, restaurants, riders, dispatch, payments webhook, 
 
 **Live:** https://delivery-backend-yja6.onrender.com (health: `/health`)
 **Stack:** TypeScript, Express 5, Bun, MongoDB (Mongoose), Redis (ioredis), Zod, JWT.
-**Docs:** [DECISIONS.md](DECISIONS.md) (design choices), [BROKE.md](BROKE.md) (real bugs and fixes), `/docs` (OpenAPI, coming).
+**Docs:** [DECISIONS.md](DECISIONS.md) (design choices), [ARCHITECTURE.md](ARCHITECTURE.md) (diagram, data, trade-offs), [BROKE.md](BROKE.md) (real bugs and fixes), `/docs` (OpenAPI).
 
 ## Run locally
 1. `bun install`
@@ -23,6 +23,13 @@ Food delivery backend: orders, restaurants, riders, dispatch, payments webhook, 
 | GROQ_API_KEY | support assistant |
 | GROQ_MODEL | optional, defaults to a Llama model |
 | RIDER_SPEED_KMH | optional, ETA speed, default 25 |
+| RATE_LIMIT_PER_MIN | optional, requests per minute per user, default 600, `0` = off |
+| SIM_TOKEN | optional, requests with this value in `X-Sim-Token` skip the rate limit |
+| EVAL_MODE | optional, `true` turns on `/api/eval/actors` |
+| REDIS_PREFIX | optional, separates load-test keys from live keys |
+
+## Load test
+`bun scripts/simulate.ts` runs 300 orders and 100 riders and checks the results. Set `BASE_URL` for another server. It creates real rows, so use a separate database. Results are in [ARCHITECTURE.md](ARCHITECTURE.md#load-test).
 
 ## Accounts
 There is no seed data. Register users with `POST /api/auth/register` with role `customer`, `restaurant` or `rider`. Admin accounts can't be created through the API.
@@ -33,15 +40,15 @@ There is no seed data. Register users with `POST /api/auth/register` with role `
 - Payment webhook: signature on raw bytes, replay protection, amount check.
 - Live tracking over SSE with ETA.
 - AI support endpoint with tool trace and a code-computed delay reason.
+- Idempotency key on order creation, rate limiting, OpenAPI docs.
 
-## Not done / known gaps
-- Idempotency key on order creation.
-- Rate limiting.
-- OpenAPI docs at `/docs`.
-- Tested at ~20 concurrent orders, not yet at 300 orders / 100 riders.
+## Known gaps
+- The contract for `/api/eval/actors` and the support tool names are my own, because the official ones were not available.
+- Responses take seconds at 300 orders and 100 riders. The free MongoDB tier is the limit.
+- A crash between two writes can leave a rider's slot counter wrong.
 
 ## AI usage
 
-- **Building:** I used Claude (Claude Code) as a coding assistant. It drafted most of the routes, schemas and tests, and I typed them in, ran every test, and debugged the failures (see BROKE.md). I made the stack choices (TypeScript, Express, Bun, MongoDB, Redis) and the design calls recorded in DECISIONS.md.
+- **Building:** I used Claude (Claude Code) as a coding assistant. It drafted most of the routes, schemas and tests, and I typed them in, ran every test, and debugged the failures (see BROKE.md). It wrote these directly into the project: the idempotency key, rate limiter, OpenAPI docs, eval endpoint, load simulator, the load-test fixes (B11, B12) and ARCHITECTURE.md. I made the stack choices (TypeScript, Express, Bun, MongoDB, Redis) and the design calls recorded in DECISIONS.md.
 
 - **At runtime:** the support endpoint (`POST /api/support/ask`) calls a Llama model hosted on Groq. It is limited to 3 read-only tools and cannot change any data. The delay reason is computed by code, not by the model.
