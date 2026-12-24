@@ -7,6 +7,8 @@ import { transitions } from "../transitions"
 import { createOrderSchema, updateStatusSchema } from "../types/order"
 import { dispatchOrder } from "../dispatch"
 import { closePendingOffers } from "../capacity"
+import {redis, GEO_KEY} from "../redis"
+import {etaSeconds, type Point} from "../geo"
 
 const router = Router()
 
@@ -80,6 +82,73 @@ router.post("/:id/status", auth, async (req, res) => {
     }
 
     res.json(updated)
+})
+
+const POLL_MS = 2000
+
+router.get("/:id/track", auth, async (req, res) => {
+    // ownership first: a bad id or someone else's order gets a normal JSON error
+    const order = await getOrderFor(res.locals.user, req.params.id as string)
+    const restaurant = await Restaurant.findById(order.restaurantId)
+    if(!restaurant){
+        throw new AppError(404,"NOT_FOUND","Restaurant not found")
+    }
+    const restaurantLoc = restaurant.loc as Point
+    const customerLoc = order.deliveryLoc as Point
+
+    res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no"
+    })
+    res.write(": connected\n\n")
+
+    let closed = false
+    res.on("close", () => { closed = true })
+
+    let last = ""
+    let quiet = 0
+
+    try{
+        while(!closed){
+            const current = await Order.findById(order._id)
+            if(!current) break
+
+            let riderLocation: Point | null = null
+            if(current.riderId){
+                const pos = await redis.geopos(GEO_KEY, current.riderId.toString())
+                if(pos[0]) riderLocation = { lat: Number(pos[0][1]), lng: Number(pos[0][0]) }   // GEO stores lng first
+            }
+
+            const eta = riderLocation
+                ? etaSeconds(current.status, riderLocation, restaurantLoc, customerLoc)
+                : (current.status === "DELIVERED" ? 0 : null)
+
+            const payload = JSON.stringify({
+                orderId: current.id,
+                status: current.status,
+                riderId: current.riderId ?? null,
+                riderLocation,
+                etaSeconds: eta
+            })
+
+            if(payload !== last){
+                last = payload
+                quiet = 0
+                res.write(`event: update\ndata: ${payload}\n\n`)
+            }else if(++quiet % 7 === 0){
+                res.write(": ping\n\n")   // heartbeat
+            }
+
+            if(current.status === "DELIVERED" || current.status === "CANCELLED") break
+            await new Promise((r) => setTimeout(r, POLL_MS))
+        }
+    }catch(e){
+        console.error("track failed:", e)
+    }finally{
+        res.end()
+    }
 })
 
 export default router
