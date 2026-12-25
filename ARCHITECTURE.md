@@ -79,7 +79,9 @@ Every contested change is one conditional update, and the database picks the win
 - Order to delivered: p50 10.3 s, p95 12.7 s, including 1 to 3 s of simulated cooking.
 - Changing a status took 0.37 s at p50, reading an order 0.08 s.
 
-The same 300 orders in 60 seconds also pass every check, but the first offer then takes 11 s at p50. The limit is the free MongoDB tier, measured at about 100-140 operations per second.
+The same run against the live Render server passed every check too: 283 delivered, 17 cancelled, 0 double assignments, no 5xx, order to delivered p50 9.9 s and p95 12.7 s.
+
+The same 300 orders in 60 seconds (laptop) also pass every check, but the first offer then takes 11 s at p50. The limit is the free MongoDB tier, measured at about 100-140 operations per second.
 
 ## What I would do next
 

@@ -29,6 +29,7 @@ app.use("/api/riders",riderRouter)
 if(process.env.EVAL_MODE === "true") app.use("/api/eval",evalRouter)
 
 app.get("/openapi.json",(req,res)=>{ res.json(openapi) })
+app.get("/",(req,res)=>{ res.redirect("/docs") }) // the bare link opens the API docs
 app.get("/docs",(req,res)=>{ res.type("html").send(docsHtml) })
 app.use("/api/support",supportRouter)
 
