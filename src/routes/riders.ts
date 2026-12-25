@@ -7,7 +7,8 @@ import { redis, GEO_KEY, SEEN_KEY, offerFlag, execOrThrow } from "../redis"
 import { locationSchema } from "../types/riders"
 import mongoose from "mongoose"
 import {Offer, Order,Event} from "../schema"
-import {dispatchOrder} from "../dispatch"
+import {enqueueDispatch} from "../queue"
+import {notePing} from "../sweeper"
 import {setRiderOffline} from "../capacity"
 
 const router = Router()
@@ -21,15 +22,20 @@ router.get("/me", auth, requireRole("rider"), async (req, res) => {
     res.json(rider)
 })
 
+// latest position and time, in one Redis round trip. Mongo is written only when the rider comes online.
+async function ping(riderId: string, loc: { lat: number, lng: number }){
+    notePing()
+    const [, added] = await execOrThrow(redis.pipeline()
+        .geoadd(GEO_KEY, loc.lng, loc.lat, riderId)   // GEO takes lng first
+        .zadd(SEEN_KEY, Date.now(), riderId))
+    if(added === 1) await Rider.updateOne({ _id: riderId }, { online: true })
+}
+
 router.post("/:id/online", auth, requireRole("rider"), async (req, res) => {
     const body = locationSchema.parse(req.body)
     const rider = await getRiderFor(res.locals.user, req.params.id as string)
 
-    await Rider.updateOne({ _id: rider._id }, { online: true })
-    await execOrThrow(redis.pipeline()
-        .geoadd(GEO_KEY, body.lng, body.lat, rider.id)   // GEO takes lng first
-        .zadd(SEEN_KEY, Date.now(), rider.id))
-
+    await ping(rider.id, body)
     res.json({ online: true })
 })
 
@@ -37,16 +43,7 @@ router.post("/:id/location", auth, requireRole("rider"), async (req, res) => {
     const body = locationSchema.parse(req.body)
     const rider = await getRiderFor(res.locals.user, req.params.id as string)
 
-    // not in the seen set = not online
-    const seen = await redis.zscore(SEEN_KEY, rider.id)
-    if(seen === null){
-        throw new AppError(409,"CONFLICT","Go online first")
-    }
-
-    await execOrThrow(redis.pipeline()
-        .geoadd(GEO_KEY, body.lng, body.lat, rider.id)
-        .zadd(SEEN_KEY, Date.now(), rider.id))
-
+    await ping(rider.id, body)
     res.json({ ok: true })
 })
 
@@ -64,7 +61,7 @@ router.get("/:id/offers", auth, requireRole("rider"), async (req, res) => {
 
     // most polls find nothing: answer those from Redis
     if(!(await redis.exists(offerFlag(rider.id)))){
-        res.json([])
+        res.json({ offers: [] })
         return
     }
 
@@ -73,7 +70,7 @@ router.get("/:id/offers", auth, requireRole("rider"), async (req, res) => {
         status: "PENDING",
         $expr: { $gt: ["$expiresAt", "$$NOW"] }
     })
-    res.json(offers)
+    res.json({ offers: offers.map((o) => ({ offer_id: o.id, order_id: o.orderId.toString() })) })
 })
 
 router.post("/:id/offers/:offerId/accept", auth, requireRole("rider"), async (req, res) => {
@@ -95,7 +92,7 @@ router.post("/:id/offers/:offerId/accept", auth, requireRole("rider"), async (re
 
     // give the order to this rider (only if it is still open and unassigned)
     const assigned = await Order.updateOne(
-        { _id: offer.orderId, status: { $in: ["ACCEPTED", "READY"] }, riderId: null },
+        { _id: offer.orderId, status: "READY", riderId: null },
         { riderId: rider._id }
     )
     if(assigned.modifiedCount === 0){
@@ -129,7 +126,7 @@ router.post("/:id/offers/:offerId/decline", auth, requireRole("rider"), async (r
     await Event.create({ orderId: offer.orderId, type: "OFFER_DECLINED", data: { riderId: rider.id } })
 
     // ask the next rider
-    await dispatchOrder(offer.orderId.toString()).catch((e) => console.error("dispatch failed:", e))
+    await enqueueDispatch(offer.orderId.toString())
 
     res.json(offer)
 })

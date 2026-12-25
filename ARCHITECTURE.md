@@ -9,9 +9,12 @@ flowchart LR
   D[Rider] --> API
   P[Payment provider] -->|signed webhook| API
   subgraph Server[Express server]
-    API[Routes: auth, roles, ownership] --> DIS[Dispatch]
+    API[Routes: auth, roles, ownership]
+    W[Dispatch worker] --> DIS[Batch matching]
     SW[Sweeper, every 2 s] --> DIS
   end
+  API -->|order id| Q[(Redis queue)]
+  Q --> W
   API --> M[(MongoDB)]
   DIS --> M
   SW --> M
@@ -24,9 +27,11 @@ flowchart LR
 ## Life of an order
 
 1. The customer places it. The server computes the total. An `Idempotency-Key` makes retries safe.
-2. The restaurant accepts. Dispatch finds the closest online rider with a free slot, reserves the slot, and sends a 30 second offer.
-3. The rider accepts or declines, or the offer expires. In the last two cases the slot is freed and the next rider is asked.
-4. The restaurant marks it READY, the rider picks it up and delivers it, and the slot is freed.
+2. The payment webhook marks it PAID. Only then can the restaurant accept it.
+3. The restaurant marks it READY. The request only puts the order id on the queue and returns.
+4. The worker finds the closest online rider with a free slot, reserves the slot, and sends a 30 second offer.
+5. The rider accepts or declines, or the offer expires. In the last two cases the slot is freed and the next rider is asked.
+6. The rider picks it up and delivers it, and the slot is freed.
 
 Status moves only along `src/transitions.ts`: `PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED`, or `CANCELLED`.
 
@@ -39,7 +44,8 @@ Status moves only along `src/transitions.ts`: `PLACED -> ACCEPTED -> READY -> PI
 | Mongo: Event | append-only log per order | explains delays, audit trail |
 | Mongo: WebhookEvent, IdempotencyKey | ids already seen, unique indexes | replays become no-ops |
 | Redis: `riders:geo`, `riders:seen` | latest position, last ping | changes every few seconds, rebuilt by the next ping |
-| Redis: `riders:offer:<id>`, `rl:*` | poll shortcut, rate limit counters | expire on their own |
+| Redis: `dispatch:queue` | order ids waiting for the worker | a lost id is found again by the sweeper |
+| Redis: `riders:offer:<id>` | poll shortcut | expires on its own |
 
 ## How races are prevented
 
@@ -50,31 +56,34 @@ Every contested change is one conditional update, and the database picks the win
 | 50 accepts of one offer | update needs `PENDING`, this rider, and not expired by DB time |
 | two orders taking a rider's last slot | update needs `active < capacity` |
 | two offers for one order | unique partial index |
-| accept against expiry | both need `PENDING`, only one can flip it |
+| accept against expiry | both need `PENDING`, only one can flip it. A late accept gets 409 |
+| a sweep while an accept is being saved | an offer accepted in the last minute still counts as live |
 | the same webhook or order request twice | unique index on the event id or the key |
 
 ## Compared with larger systems
 
 | Common practice at scale | What I did | Why |
 |---|---|---|
-| Match riders and orders in batches (Uber) | one order at a time, oldest first | simpler to prove correct; batching is the next step |
+| Match riders and orders in batches (Uber) | batches of up to 50, oldest order first, each gets its nearest free rider | few database calls; a global optimum is the next step |
 | Split the map into hexagon cells (Uber H3) | Redis GEO radius search | same result at this size, less state |
 | Signed webhooks with timestamp and event id (Stripe) | the same pattern | it is the standard |
 | Idempotency keys (Stripe) | the same, kept for 24 hours | safe client retries |
-| Message queue for events | Event collection plus a sweeper | one less service to run |
+| Message broker (Kafka, SQS) | a Redis list plus a sweeper | one less service to run |
 
 ## Load test
 
-`BASE_URL=<live url> bun scripts/simulate.ts` against the deployed server on free Render, Atlas and Upstash tiers: 300 orders over 20 s, 100 riders with 2 slots each, about 5% cancelled.
+`SPREAD_S=120 bun scripts/simulate.ts`: 300 orders over 2 minutes, 100 moving riders with 2 slots each, about 5% cancelled. Server on my laptop, free Atlas and Upstash tiers.
 
-- 300 of 300 orders ended correctly (285 delivered, 15 cancelled). No rider went above 2 orders, no slot leaked, no 5xx.
-- Order to delivered: p50 78 s, p95 100 s, including 1 to 3 s of simulated cooking.
-- It is slow at this load: reading an order took 3.7 s at p50 and changing a status 9.4 s. The limit is the free MongoDB tier, about 100-140 operations per second.
-- With 30 orders and 10 riders the same calls took 0.3 s and 0.7 s.
+- 300 of 300 orders ended correctly (282 delivered, 18 cancelled). 0 double assignments, no rider above 2 orders, no slot leaked, no 5xx.
+- READY to first offer: p50 1.8 s, p95 3.3 s, max 4.5 s.
+- Order to delivered: p50 10.3 s, p95 12.7 s, including 1 to 3 s of simulated cooking.
+- Changing a status took 0.37 s at p50, reading an order 0.08 s.
+
+The same 300 orders in 60 seconds also pass every check, but the first offer then takes 11 s at p50. The limit is the free MongoDB tier, measured at about 100-140 operations per second.
 
 ## What I would do next
 
 1. A paid MongoDB tier, which removes the measured bottleneck.
 2. Push offers to riders instead of polling.
-3. Run the sweeper in one worker process when there is more than one server.
+3. Run the worker and the sweeper in their own process when there is more than one server.
 4. A job that recomputes each rider's slot counter, in case of a crash between two writes.

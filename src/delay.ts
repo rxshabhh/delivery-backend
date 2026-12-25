@@ -23,10 +23,8 @@ export function classifyDelay(
     }
 
     if(order.status === "ACCEPTED"){
-        const t = since("ACCEPTED")
-        if(!order.hasRider && t > LIMITS.dispatch) return "no_rider_available"
-        if(order.hasRider && t > LIMITS.prep) return "restaurant_slow"
-        return null
+        // no rider is searched for until the food is READY
+        return since("ACCEPTED") > LIMITS.prep ? "restaurant_slow" : null
     }
 
     if(order.status === "READY"){

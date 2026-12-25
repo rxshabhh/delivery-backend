@@ -8,7 +8,7 @@ const router = Router()
 
 const TOLERANCE_SECONDS = 300   // reject anything older (or newer) than 5 minutes
 
-router.post("/payment", express.raw({ type: "*/*" }), async (req, res) => {
+router.post("/webhook", express.raw({ type: "*/*" }), async (req, res) => {
 
     // raw bytes exactly as they were sent
     if(!Buffer.isBuffer(req.body)){
@@ -59,7 +59,7 @@ router.post("/payment", express.raw({ type: "*/*" }), async (req, res) => {
     const data = paymentDataSchema.parse(event.data)
 
     // 4. the order must exist and the amount must match exactly
-    const order = await Order.findById(data.orderId)
+    const order = await Order.findById(data.order_id)
     if(!order){
         throw new AppError(404,"NOT_FOUND","Order not found")
     }

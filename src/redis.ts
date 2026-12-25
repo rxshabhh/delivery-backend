@@ -1,7 +1,7 @@
 import Redis from "ioredis"
 
 export const redis = new Redis(process.env.REDIS_URL!, {
-    maxRetriesPerRequest: null,   // BullMQ needs this later
+    maxRetriesPerRequest: null,   // commands wait while Redis reconnects
     keyPrefix: process.env.REDIS_PREFIX || ""   // lets a load test run beside the live data
 })
 
@@ -17,4 +17,5 @@ export async function execOrThrow(p: ReturnType<typeof redis.pipeline>){
     const results = await p.exec()
     const failed = results?.find(([err]) => err)
     if(failed) throw failed[0]
+    return results!.map(([, value]) => value)
 }

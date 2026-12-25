@@ -77,6 +77,8 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 ## D8: Dispatch starts when the restaurant accepts
 
+**Replaced by D20:** it now starts at READY, in a queue worker. The reserve-then-offer steps below still hold.
+
 **Choice:** when an order becomes ACCEPTED, find a rider. Reserve a slot first, then create the offer. If creating the offer fails, give the slot back.
 - Candidates: GEOSEARCH around the restaurant at 2, 5, then 10 km. Skip riders already offered this order. Filter online and free slot.
 - Rank: nearest first, tie-break fewest active orders.
@@ -93,10 +95,10 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 **Choice:** every 2 seconds one sweep (a) expires PENDING offers whose `expiresAt <= $$NOW`, frees the slot and re-dispatches, (b) re-dispatches ACCEPTED orders with no rider, oldest first.
 - `expireOffer` is one conditional update (PENDING to EXPIRED). Only the caller that flips it releases the slot, so running it twice or from two app instances can't double-release.
-- A BullMQ delayed job (added later) calls the same function at exactly 30s. If Redis loses the job, the sweeper still catches the offer.
+- No delayed job per offer: 2 seconds of lag is fine, and there is one thing less to keep in step.
 - Waiting orders are tried oldest first and none is skipped, so a far order can't block the line.
 
-**Trade-off:** up to 2s expiry lag from the sweeper alone. Slot release is two writes (flip status, then decrement); a crash between them leaks a slot. Later, a reconciler could recompute `active` from offers and orders.
+**Trade-off:** up to 2s expiry lag. Slot release is two writes (flip status, then decrement); a crash between them leaks a slot. Later, a reconciler could recompute `active` from offers and orders.
 
 ## D11: Every way a slot is held has a way back
 
@@ -120,14 +122,14 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 **Trade-off:** a crash between marking paid and storing the event id is safe, because a retry just marks paid again (no change) and then stores the id. A second payment for an already-paid order is ignored; refunding is out of scope.
 
-## D13: Tracking = SSE that polls every 2s, ETA from straight-line distance
+## D13: Tracking = SSE with one shared loop, ETA from straight-line distance
 
-**Choice:** `GET /api/orders/:id/track` is Server-Sent Events. Each open stream re-reads the order and the rider's latest position (Redis GEOPOS) every 2s and writes an event only when the payload changed.
+**Choice:** `GET /api/orders/:id/track` is Server-Sent Events. One loop serves all open streams: every 1.5s it reads all tracked orders (one Mongo query) and their riders' positions (one Redis GEOPOS), and each stream gets an event only when its payload changed.
 - ETA = straight-line (haversine) distance / `RIDER_SPEED_KMH` (default 25). Before pickup it includes the leg rider -> restaurant -> customer, after pickup rider -> customer.
 - Ownership check runs before the stream starts. Same bearer-token auth as every other route (browser EventSource can't send headers; curl and fetch can).
 - Stream ends itself on DELIVERED or CANCELLED. Heartbeat comment every ~14s keeps proxies from dropping it.
 
-**Trade-off:** polling per connection costs one DB read and one Redis read per open stream every 2s: fine for hundreds of streams. At scale: publish changes to Redis pub/sub and let streams subscribe.
+**Trade-off:** up to 1.5s of delay, but the cost doesn't grow with one query per viewer. At scale: publish changes to Redis pub/sub and let streams subscribe.
 **Known gap:** straight-line distance ignores roads. A rider who goes offline has no position, so ETA is null.
 
 
@@ -138,9 +140,8 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - Every tool call re-runs `getOrderFor`, so a prompt-injected order id still gets a 403, not someone else's data. Order and rider ids are stripped from the event details.
 - The model name is the `GROQ_MODEL` env var, so changing provider only touches `src/support.ts`.
 
-**Trade-off:** thresholds (accept 10 min, prep 20, dispatch 2, pickup 10, transit 30) are my guesses, kept in one `LIMITS` object. A small model can emit a bad tool call. The loop turns that into a tool error or a 502 `LLM_ERROR`, never a crash.
-**Known gap:** `delayReason` is only filled when the model calls `get_order_events`.
-**Update (D14):** `delayReason` is now always computed by the server after the tool loop, so it no longer depends on which tools the model called. If the LLM call fails, the 502 carries `details.upstreamStatus` (never the key) so a 401 (bad key) can be told from a 404 (bad model) or 429.
+**Trade-off:** thresholds (accept 10 min, prep 20, dispatch 2, pickup 10, transit 30) are my guesses, kept in one `LIMITS` object. A small model can emit a bad tool call. The loop turns that into a tool error, never a crash.
+**Update (D14):** `delayReason` is now always computed by the server after the tool loop, so it no longer depends on which tools the model called. The server itself always runs `get_order` and `get_order_events` first, and checks that the answer names the real status. If the LLM fails or its answer doesn't fit, the customer gets a plain sentence built from the real status and delay reason (`source: "order_data"`), and the upstream status goes to the server log. `GET /api/support/delays` runs the same classification over all open orders for ops.
 
 ## D15: Idempotency-Key on order creation, claimed by a unique index
 
@@ -149,27 +150,27 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 - First request claims the key by inserting the row. The unique index makes the claim atomic, so 10 simultaneous requests with one key create exactly one order.
 - Same key and same body: the stored order comes back (200, `Idempotent-Replayed: true`).
 - Same key and a different body: 422 `IDEMPOTENCY_MISMATCH`.
-- Same key while the first request is still running: 409, retry.
+- Same key while the first request is still running: wait up to 6 seconds for its order and return that one. After that 409, retry.
 - If creating the order fails, the key is deleted so the client can retry with it.
 - Keys expire after 24 hours (TTL index).
 
 **Trade-off:** keys are scoped per customer, not global. A crash between creating the order and saving its id on the key leaves a key that answers 409 until it expires.
 
-## D16: Rate limit per user in Redis, simulator exempt, fails open
+## D16: Rate limit per user, in memory
 
-**Choice:** fixed one-minute window counter in Redis (`INCR` + `EXPIRE`), keyed by the user id in the bearer token (IP when there is no token). Default 600 requests per minute, `RATE_LIMIT_PER_MIN` changes it and `0` turns it off. Over the limit: 429 with `Retry-After` and the normal error shape.
-- A request with header `X-Sim-Token` equal to the `SIM_TOKEN` env var is never limited (compared in constant time). The token is read from the environment, never stored in the repo.
-- Webhooks and `/health` are outside the limiter. If Redis errors, the request goes through (a limiter must not become the outage).
-- The key is read from the token without verifying it, which is fine for counting: a forged token only spends its own bucket, and `auth` still rejects it.
+**Choice:** fixed one-minute window, counted per verified user id (per IP without a valid token). Default 600 requests per minute, `RATE_LIMIT_PER_MIN` changes it and `0` turns it off. Over the limit: 429 with `Retry-After` and the normal error shape.
+- Not limited: tokens made by `/api/eval/actors` (they carry a signed `sim` claim), requests with the right `X-Sim-Token`, the payment webhook and `/health`.
+- The first version counted in Redis. That cost a network call on every request and part of the free Redis quota, for one server.
 
-**Trade-off:** a fixed window allows a burst of up to 2x the limit across a window boundary. A sliding window or token bucket would be smoother. Per-user limits don't stop one attacker who registers many accounts.
+**Trade-off:** each server counts alone, so a second server needs Redis again. A fixed window allows a burst of up to 2x the limit across a window boundary. Per-user limits don't stop one attacker who registers many accounts.
 
-## D17: Eval actors endpoint is our own invention, off unless EVAL_MODE=true
+## D17: Eval actors, off unless EVAL_MODE=true
 
-**Problem:** the organizers' contract for `/api/eval/actors` was not available.
-**Choice:** `GET /api/eval/actors?customers=&restaurants=&riders=` exists only when `EVAL_MODE=true` and needs the `X-Sim-Token` header. It creates (or reuses) fixed accounts `eval-<role>-<n>@eval.local` and returns `{ customers, restaurants, riders }` with id, email, password and a ready token (restaurants also `restaurantId`, riders `riderId`). Same email means same user, so calling it twice is safe.
-**Why:** the simulator gets actors without self-registering 100 riders, and the endpoint can't be reached on a normal deployment.
-**Trade-off:** if the real contract differs, this has to be adapted. It is documented in `/docs` so the shape is visible.
+**Choice:** `POST /api/eval/actors` has exactly the shape from the brief. Every call creates fresh accounts, so an earlier run can't leave used slots or old orders behind.
+- The first restaurant is exactly at `near`, the others within about 1 km.
+- Riders start offline and come online with their first location ping, so tests control who is nearest.
+
+**Trade-off:** while the flag is on, anybody can create test accounts. They can't be admins and can't touch other accounts' data. Turn the flag off after the evaluation.
 
 ## D18: OpenAPI written by hand, served at /docs
 
@@ -181,13 +182,28 @@ Never use `doc.save()` for these updates, because it reads, modifies and writes,
 
 **Problem:** the free MongoDB tier is the bottleneck (about 100-140 operations per second), and the simulation exposed B11.
 **Choice (these replace the matching parts of D6, D8 and D10):**
-- Orders that are ACCEPTED or READY with no rider are dispatched and retried, not only ACCEPTED ones.
 - One 15 km search sorted by distance replaces the growing radius. The closest free rider still wins, with fewer round trips.
 - A rider already asked is skipped for 2 minutes, not forever.
-- The sweeper handles 10 items at a time, and stops when no rider has a free slot. Oldest first still holds between batches, not strictly inside one.
-- Accepting an order waits at most 1 second for the rider search. After that it finishes in the background, and the sweeper is the safety net.
+- The sweeper stops when no rider has a free slot.
 - `riders:offer:<id>` in Redis says "this rider may have an offer". It is set before the offer is created and outlives it, so it can only save a read. Mongo stays the truth.
 - Restaurant owner and location, and rider owner, are cached in memory because no route changes them.
 - `REDIS_PREFIX` lets a load test run beside the live data.
 
 **Trade-off:** if Redis loses a flag, that offer is invisible until it expires at 30s and is sent again. The in-memory caches grow with the number of restaurants and riders, and must be cleared if an edit route is added.
+
+
+## D20: Dispatch at READY, from a queue, in batches
+
+**Problem:** the brief wants riders searched for when the food is READY, by a worker and never inside the HTTP request.
+**Choice:** marking an order READY pushes its id on a Redis list. One worker takes everything waiting (up to 50) and matches it together: read the orders, their offers and the free riders once, plan in memory (oldest order first, nearest rider with a free slot), then reserve every slot with its own conditional update and insert the offers.
+- The plan is only a suggestion. The conditional update on the slot and the unique index on pending offers decide, so two servers matching at once are still safe.
+- Declined and expired offers go back on the same queue.
+- The queue may lose an id. The sweeper re-reads waiting orders from Mongo every 2 seconds, so an order is late at worst, not lost.
+- A plain Redis list instead of BullMQ: no retries or job history are needed when the sweeper already covers them.
+
+**Trade-off:** nearest rider per order is not the best total over the whole batch. It loads all free riders, which is fine for hundreds.
+
+## D21: The restaurant can accept only a paid order
+
+**Choice:** PLACED -> ACCEPTED needs `paymentStatus: PAID`, which only the signed webhook sets. Otherwise 409 `PAYMENT_REQUIRED`.
+**Trade-off:** no cash on delivery, and cancelling a paid order does not refund it.

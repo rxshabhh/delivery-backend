@@ -1,5 +1,8 @@
 import mongoose from "mongoose"
 
+// every document in a response carries "id" next to "_id"
+mongoose.set("toJSON", { virtuals: true })
+
 const userSchema = new mongoose.Schema({
     name:{
         type: String,

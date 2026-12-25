@@ -7,6 +7,6 @@ export const webhookEnvelopeSchema = z.object({
 })
 
 export const paymentDataSchema = z.object({
-    orderId: z.string().regex(/^[0-9a-f]{24}$/),
+    order_id: z.string().regex(/^[0-9a-f]{24}$/),
     amount: z.number().int().positive()
 })

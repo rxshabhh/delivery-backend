@@ -1,4 +1,5 @@
 import { test, expect, beforeAll, afterAll } from "bun:test"
+import { pay, until } from "./pay"
 
 const BASE = process.env.BASE_URL || "http://localhost:3000"
 const run = Date.now().toString(36)
@@ -31,7 +32,6 @@ const lat = Math.random() * 100 - 50
 const lng = Math.random() * 300 - 150
 
 let cust = "", rest = "", tokA = "", ridA = "", restaurantId = ""
-const orderIds: string[] = []
 
 beforeAll(async () => {
     cust = await register("customer", "race-cust")
@@ -43,19 +43,13 @@ beforeAll(async () => {
     })).data._id
 
     ridA = (await api("GET", "/api/riders/me", tokA)).data._id
-    await api("POST", `/api/riders/${ridA}/online`, tokA, { lat: lat + 0.001, lng: lng + 0.001 })
+    await api("POST", `/api/riders/${ridA}/location`, tokA, { lat: lat + 0.001, lng: lng + 0.001 })
 },30000)
 
 afterAll(async () => {
-    // cancel everything so the rider's slots come back; one at a time, and never fail the run on cleanup
-    for(const id of orderIds){
-        try {
-            await api("POST", `/api/orders/${id}/status`, cust, { status: "CANCELLED" })
-        } catch(e) {
-            console.warn("cleanup failed for", id)
-        }
-    }
-}, 60000)
+    // offline, so the leftover test orders get no more offers
+    await api("POST", `/api/riders/${ridA}/offline`, tokA)
+}, 30000)
 
 async function placeOrder(){
     const o = await api("POST", "/api/orders", cust, {
@@ -63,20 +57,30 @@ async function placeOrder(){
         items: [{ name: "Pizza", price: 25000, qty: 1 }],
         deliveryLoc: { lat: lat + 0.01, lng: lng + 0.01 }
     })
-    orderIds.push(o.data._id)
-    return o.data._id as string
+    await pay(o.data)
+    return o.data.id as string
 }
+
+// accepted, then ready: dispatch starts now
+async function makeReady(id: string){
+    for(const status of ["ACCEPTED", "READY"]){
+        const r = await api("POST", `/api/orders/${id}/status`, rest, { status })
+        if(r.status !== 200) throw new Error(status + " failed: " + JSON.stringify(r.data))
+    }
+}
+
+const myOffers = async () => (await api("GET", `/api/riders/${ridA}/offers`, tokA)).data.offers as { offer_id: string, order_id: string }[]
 
 test("50 simultaneous accepts of one offer: exactly one wins", async () => {
     const id = await placeOrder()
-    await api("POST", `/api/orders/${id}/status`, rest, { status: "ACCEPTED" })
+    await makeReady(id)
 
-    const offers = (await api("GET", `/api/riders/${ridA}/offers`, tokA)).data
-    expect(offers.length).toBe(1)
+    const offers = await until("the offer", async () => { const o = await myOffers(); return o.length > 0 && o })
+    expect(offers).toEqual([{ offer_id: expect.any(String), order_id: id }])
 
     const results = await Promise.all(
         Array.from({ length: 50 }, () =>
-            api("POST", `/api/riders/${ridA}/offers/${offers[0]._id}/accept`, tokA, {})
+            api("POST", `/api/riders/${ridA}/offers/${offers[0]!.offer_id}/accept`, tokA, {})
         )
     )
 
@@ -90,18 +94,20 @@ test("50 simultaneous accepts of one offer: exactly one wins", async () => {
     expect((await api("GET", "/api/riders/me", tokA)).data.active).toBe(1)
 }, 30000)
 
-test("20 orders accepted at once, one rider with capacity 2: never more than 2", async () => {
+test("20 orders ready at once, one rider with capacity 2: never more than 2", async () => {
     // the rider already holds 1 slot from the test above, so only 1 more can be offered
     const before = (await api("GET", "/api/riders/me", tokA)).data
     const free = before.capacity - before.active
 
     const ids = await Promise.all(Array.from({ length: 20 }, () => placeOrder()))
-    await Promise.all(ids.map((id) => api("POST", `/api/orders/${id}/status`, rest, { status: "ACCEPTED" })))
+    await Promise.all(ids.map((id) => makeReady(id)))
+    await until("an offer", async () => (await myOffers()).length > 0)
+    await new Promise((r) => setTimeout(r, 4000))   // two more sweeps: nothing extra may arrive
 
     const after = (await api("GET", "/api/riders/me", tokA)).data
-    const offers = (await api("GET", `/api/riders/${ridA}/offers`, tokA)).data
+    const offers = await myOffers()
 
     expect(after.active).toBeLessThanOrEqual(after.capacity)
     expect(after.active).toBe(before.active + free)
     expect(offers.length).toBe(free)
-}, 30000)
+}, 60000)

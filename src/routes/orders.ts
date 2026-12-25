@@ -6,12 +6,10 @@ import { auth, requireRole } from "../middleware"
 import { getOrderFor, getRestaurant } from "../access"
 import { transitions } from "../transitions"
 import { createOrderSchema, updateStatusSchema } from "../types/order"
-import { dispatchOrder } from "../dispatch"
+import { enqueueDispatch } from "../queue"
+import { watchOrder, type Snapshot } from "../tracker"
 import { closePendingOffers } from "../capacity"
-import {redis, GEO_KEY} from "../redis"
 import {etaSeconds, type Point} from "../geo"
-
-const DISPATCH_WAIT_MS = 1000
 
 const router = Router()
 
@@ -32,7 +30,12 @@ router.post("/", auth, requireRole("customer"), async (req, res) => {
             claimed = true
         }catch(e: any){
             if(e.code !== 11000) throw e
-            const existing = await IdempotencyKey.findOne({ customerId, key })
+            let existing = await IdempotencyKey.findOne({ customerId, key })
+            // the first request may still be running: wait for its order instead of failing the copy
+            for(let i = 0; i < 20 && existing && !existing.orderId && existing.bodyHash === bodyHash; i++){
+                await new Promise((r) => setTimeout(r, 300))
+                existing = await IdempotencyKey.findOne({ customerId, key })
+            }
             if(!existing){
                 throw new AppError(409,"CONFLICT","Try again")
             }
@@ -66,10 +69,12 @@ router.post("/", auth, requireRole("customer"), async (req, res) => {
             deliveryLoc: body.deliveryLoc
         })
 
-        await Event.create({ orderId: order._id, type: "PLACED", data: { by: customerId } })
+        // link the key first: from here on a retry finds this order, whatever happens next
         if(claimed){
             await IdempotencyKey.updateOne({ customerId, key }, { orderId: order._id })
+            claimed = false
         }
+        await Event.create({ orderId: order._id, type: "PLACED", data: { by: customerId } })
 
         res.status(201).json(order)
     }catch(e){
@@ -100,6 +105,11 @@ router.post("/:id/status", auth, async (req, res) => {
         throw new AppError(403,"FORBIDDEN","Your role cannot make this change")
     }
 
+    // the restaurant may only accept an order that the payment webhook marked as paid
+    if(body.status === "ACCEPTED" && order.paymentStatus !== "PAID"){
+        throw new AppError(409,"PAYMENT_REQUIRED","The order is not paid yet")
+    }
+
     // only updates if the status is still what we just read
     const updated = await Order.findOneAndUpdate(
         { _id: order._id, status: order.status },
@@ -117,21 +127,19 @@ router.post("/:id/status", auth, async (req, res) => {
         if(updated.riderId){
             await Rider.updateOne({ _id: updated.riderId }, { $inc: { active: -1 } })
         }
-        // offers still waiting on this order are closed
-        await closePendingOffers({ orderId: updated._id }, "order_" + body.status.toLowerCase())
+    }
+    if(body.status === "CANCELLED"){
+        // an offer still waiting on this order is closed
+        await closePendingOffers({ orderId: updated._id }, "order_cancelled")
     }
 
-    // a failed dispatch must not fail the request, the retry loop picks the order up later
-    if(body.status === "ACCEPTED"){
-        const dispatching = dispatchOrder(updated.id).catch((e) => console.error("dispatch failed:", e))
-        // usually the offer is out before we answer; under load the search finishes in the background
-        await Promise.race([dispatching, new Promise((r) => setTimeout(r, DISPATCH_WAIT_MS))])
+    // food is ready: the queue worker finds the rider, this request doesn't wait for it
+    if(body.status === "READY"){
+        await enqueueDispatch(updated.id)
     }
 
     res.json(updated)
 })
-
-const POLL_MS = 2000
 
 router.get("/:id/track", auth, async (req, res) => {
     // ownership first: a bad id or someone else's order gets a normal JSON error
@@ -140,7 +148,6 @@ router.get("/:id/track", auth, async (req, res) => {
     if(!restaurant){
         throw new AppError(404,"NOT_FOUND","Restaurant not found")
     }
-    const restaurantLoc = restaurant.loc as Point
     const customerLoc = order.deliveryLoc as Point
 
     res.writeHead(200, {
@@ -151,50 +158,39 @@ router.get("/:id/track", auth, async (req, res) => {
     })
     res.write(": connected\n\n")
 
-    let closed = false
-    res.on("close", () => { closed = true })
-
     let last = ""
-    let quiet = 0
+    let closed = false
+    let stop = () => {}
+    const heartbeat = setInterval(() => res.write(": ping\n\n"), 15_000)
+    const end = () => {
+        if(closed) return
+        closed = true
+        clearInterval(heartbeat)
+        stop()
+        res.end()
+    }
+    res.on("close", end)
+
+    // sends an event only when something changed
+    const onSnapshot = (s: Snapshot) => {
+        if(closed) return
+        const eta = s.riderLocation
+            ? etaSeconds(s.status, s.riderLocation, restaurant.loc, customerLoc)
+            : (s.status === "DELIVERED" ? 0 : null)
+        const payload = JSON.stringify({ orderId: order.id, ...s, etaSeconds: eta })
+        if(payload !== last){
+            last = payload
+            res.write(`event: update\ndata: ${payload}\n\n`)
+        }
+        if(s.status === "DELIVERED" || s.status === "CANCELLED") end()
+    }
 
     try{
-        while(!closed){
-            const current = await Order.findById(order._id)
-            if(!current) break
-
-            let riderLocation: Point | null = null
-            if(current.riderId){
-                const pos = await redis.geopos(GEO_KEY, current.riderId.toString())
-                if(pos[0]) riderLocation = { lat: Number(pos[0][1]), lng: Number(pos[0][0]) }   // GEO stores lng first
-            }
-
-            const eta = riderLocation
-                ? etaSeconds(current.status, riderLocation, restaurantLoc, customerLoc)
-                : (current.status === "DELIVERED" ? 0 : null)
-
-            const payload = JSON.stringify({
-                orderId: current.id,
-                status: current.status,
-                riderId: current.riderId ?? null,
-                riderLocation,
-                etaSeconds: eta
-            })
-
-            if(payload !== last){
-                last = payload
-                quiet = 0
-                res.write(`event: update\ndata: ${payload}\n\n`)
-            }else if(++quiet % 7 === 0){
-                res.write(": ping\n\n")   // heartbeat
-            }
-
-            if(current.status === "DELIVERED" || current.status === "CANCELLED") break
-            await new Promise((r) => setTimeout(r, POLL_MS))
-        }
+        stop = await watchOrder(order.id, onSnapshot)
+        if(closed) stop()   // it ended while we were subscribing
     }catch(e){
         console.error("track failed:", e)
-    }finally{
-        res.end()
+        end()
     }
 })
 

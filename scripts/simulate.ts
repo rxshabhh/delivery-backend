@@ -1,6 +1,8 @@
 // Load simulation: many riders and orders at once, then check the invariants.
 //   BASE_URL=https://delivery-backend-yja6.onrender.com bun scripts/simulate.ts
 // Options (env): ORDERS=300 RIDERS=100 CUSTOMERS=10 RESTAURANTS=5 SPREAD_S=20 CANCEL_PCT=5 SIM_TOKEN=<exempts the rate limiter>
+// Payments are signed with WEBHOOK_SECRET, so it must match the server's.
+import { pay } from "../tests/pay"
 
 const BASE = process.env.BASE_URL || "http://localhost:3000"
 const N_ORDERS = Number(process.env.ORDERS || 300)
@@ -98,20 +100,12 @@ async function setup(){
 let stopRiders = false
 const riderJobs: Promise<void>[] = []
 const winners = new Map<string, Set<string>>()        // order -> riders whose accept succeeded
-const searchStarted = new Map<string, number>()       // order -> when the restaurant accepted it
+const searchStarted = new Map<string, number>()       // order -> when the food was READY
 const riderFound = new Map<string, number>()          // order -> when a rider accepted it
 
-// accepted order: wait for READY, pick up, deliver
+// offers only exist for READY orders, so the rider can pick up straight away
 async function carry(rider: Rider, orderId: string){
-    const deadline = Date.now() + MAX_WAIT_S * 1000
-    while(Date.now() < deadline){
-        const o = await api("GET", `/api/orders/${orderId}`, rider.token)
-        if(o.status === 200){
-            if(o.data.status === "CANCELLED" || o.data.status === "DELIVERED") return
-            if(o.data.status === "READY") break
-        }
-        await sleep(POLL_MS)
-    }
+    await sleep(rand(300, 800))
     const pick = await api("POST", `/api/orders/${orderId}/status`, rider.token, { status: "PICKED_UP" })
     if(pick.status !== 200) return // cancelled meanwhile
     await sleep(rand(300, 800))
@@ -119,22 +113,23 @@ async function carry(rider: Rider, orderId: string){
 }
 
 async function riderAgent(rider: Rider){
-    await api("POST", `/api/riders/${rider.id}/online`, rider.token, { lat: 12.97 + rand(-0.02, 0.02), lng: 77.59 + rand(-0.02, 0.02) })
+    // the first ping brings the rider online
+    await api("POST", `/api/riders/${rider.id}/location`, rider.token, { lat: 12.97 + rand(-0.02, 0.02), lng: 77.59 + rand(-0.02, 0.02) })
     let lastPing = Date.now()
     while(!stopRiders){
         const offers = await api("GET", `/api/riders/${rider.id}/offers`, rider.token)
         if(offers.status === 200){
-            for(const offer of offers.data){
-                const acc = await api("POST", `/api/riders/${rider.id}/offers/${offer._id}/accept`, rider.token)
+            for(const offer of offers.data.offers){
+                const acc = await api("POST", `/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, rider.token)
                 if(acc.status === 200){
-                    const won = winners.get(offer.orderId) ?? new Set<string>()
-                    winners.set(offer.orderId, won.add(rider.id))
-                    riderFound.set(offer.orderId, Date.now())
-                    riderJobs.push(carry(rider, offer.orderId))
+                    const won = winners.get(offer.order_id) ?? new Set<string>()
+                    winners.set(offer.order_id, won.add(rider.id))
+                    riderFound.set(offer.order_id, Date.now())
+                    riderJobs.push(carry(rider, offer.order_id))
                 }
             }
         }
-        if(Date.now() - lastPing > 15_000){
+        if(Date.now() - lastPing > 5_000){
             lastPing = Date.now()
             await api("POST", `/api/riders/${rider.id}/location`, rider.token, { lat: 12.97 + rand(-0.02, 0.02), lng: 77.59 + rand(-0.02, 0.02) })
         }
@@ -179,7 +174,7 @@ async function orderFlow(i: number){
         ])
         placed = a.status === 201 || a.status === 200 ? a : b
         const again = await api("POST", "/api/orders", cust, body, { "Idempotency-Key": key })
-        const ids = [a, b, again].filter((x) => x.status === 200 || x.status === 201).map((x) => x.data._id)
+        const ids = [a, b, again].filter((x) => x.status === 200 || x.status === 201).map((x) => x.data.id)
         replayOk = ids.length >= 1 && ids.every((x) => x === ids[0]) && again.status === 200
     }else{
         placed = await api("POST", "/api/orders", cust, body, { "Idempotency-Key": key })
@@ -188,9 +183,9 @@ async function orderFlow(i: number){
         results.push({ id: "", wantCancel, final: "PLACE_FAILED:" + placed.status, ms: 0, replayOk })
         return
     }
-    const id = placed.data._id as string
+    const id = placed.data.id as string
 
-    searchStarted.set(id, Date.now())
+    await pay(placed.data).catch((e) => console.log("payment of", id, "failed:", e.message))
     await api("POST", `/api/orders/${id}/status`, rest.token, { status: "ACCEPTED" })
 
     if(wantCancel){
@@ -198,6 +193,7 @@ async function orderFlow(i: number){
         await api("POST", `/api/orders/${id}/status`, cust, { status: "CANCELLED" })
     }else{
         await sleep(rand(1000, 3000)) // cooking
+        searchStarted.set(id, Date.now())
         await api("POST", `/api/orders/${id}/status`, rest.token, { status: "READY" })
     }
 

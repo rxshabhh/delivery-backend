@@ -9,8 +9,8 @@ import { hashPassword } from "../password"
 const router = Router()
 
 
-export function makeToken(user: { id: string, role: string }) {
-    return jwt.sign({ sub: user.id, role: user.role }, process.env.JWT_SECRET!, { expiresIn: "1d" })
+export function makeToken(user: { id: string, role: string }, extra: object = {}) {
+    return jwt.sign({ ...extra, sub: user.id, role: user.role }, process.env.JWT_SECRET!, { expiresIn: "1d" })
 }
 
 router.post("/register", async (req, res) => {

@@ -1,5 +1,5 @@
 import { Offer, Rider, Event } from "./schema"
-import { dispatchOrder } from "./dispatch"
+import { enqueueDispatch } from "./queue"
 import { redis, GEO_KEY, SEEN_KEY, execOrThrow } from "./redis"
 import type {Types} from "mongoose"
 
@@ -18,7 +18,7 @@ export async function expireOffer(offerId: string, reason: string){
     // ponytail: two writes, a crash between them leaks a slot; add a reconciler if it matters
     await Rider.updateOne({ _id: offer.riderId }, { $inc: { active: -1 } })
     await Event.create({ orderId: offer.orderId, type: "OFFER_EXPIRED", data: { riderId: offer.riderId, reason } })
-    await dispatchOrder(offer.orderId.toString())   // skips itself if the order is cancelled
+    await enqueueDispatch(offer.orderId.toString())   // ask the next rider; skips itself if the order is cancelled
     return true
 }
 
@@ -31,8 +31,8 @@ export async function closePendingOffers(filter: { orderId?: Types.ObjectId | st
 }
 
 export async function setRiderOffline(riderId: string){
-    // flag first, so no new slot can be reserved on this rider
-    await Rider.updateOne({ _id: riderId }, { online: false })
+    // off the map first, so no new search finds this rider
     await execOrThrow(redis.pipeline().zrem(GEO_KEY, riderId).zrem(SEEN_KEY, riderId))
+    await Rider.updateOne({ _id: riderId }, { online: false })
     await closePendingOffers({ riderId }, "rider_offline")
 }

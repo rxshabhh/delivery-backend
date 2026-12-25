@@ -53,7 +53,7 @@ const paymentStatus = async (orderId: string) =>
     (await api("GET", `/api/orders/${orderId}`, cust)).data.paymentStatus
 
 const eventBody = (orderId: string, amount: number, id = `evt_${run}_${++n}`) =>
-    JSON.stringify({ id, type: "payment.succeeded", data: { orderId, amount } })
+    JSON.stringify({ id, type: "payment.succeeded", data: { order_id: orderId, amount } })
 
 function sign(body: string, t = Math.floor(Date.now() / 1000), secret = SECRET){
     const v1 = createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")
@@ -61,7 +61,7 @@ function sign(body: string, t = Math.floor(Date.now() / 1000), secret = SECRET){
 }
 
 function send(body: string, signature?: string){
-    return fetch(BASE + "/api/webhooks/payment", {
+    return fetch(BASE + "/api/payments/webhook", {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -144,7 +144,7 @@ test("signature is checked on the raw bytes: pretty-printed JSON still verifies"
     const orderId = await newOrder()
     // same event, but with newlines and spaces; a re-serialized body would not match this signature
     const body = JSON.stringify(
-        { id: `evt_${run}_${++n}`, type: "payment.succeeded", data: { orderId, amount: 50000 } },
+        { id: `evt_${run}_${++n}`, type: "payment.succeeded", data: { order_id: orderId, amount: 50000 } },
         null, 2
     )
 

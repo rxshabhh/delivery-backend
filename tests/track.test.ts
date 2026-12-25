@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test"
+import { pay, until } from "./pay"
 import { etaSeconds, haversineKm, SPEED_KMH } from "../src/geo"
 
 const BASE = process.env.BASE_URL || "http://localhost:3000"
@@ -85,16 +86,18 @@ test("track: streams status, rider location and a shrinking ETA, then closes on 
 
     const restaurantId = (await api("POST", "/api/restaurants", rest, { name: "Track Kitchen " + run, loc: { lat, lng } })).data._id
     const ridR = (await api("GET", "/api/riders/me", tokR)).data._id
-    await api("POST", `/api/riders/${ridR}/online`, tokR, { lat: lat + 0.02, lng })
+    await api("POST", `/api/riders/${ridR}/location`, tokR, { lat: lat + 0.02, lng })
 
     const order = (await api("POST", "/api/orders", cust, {
         restaurantId,
         items: [{ name: "Pizza", price: 25000, qty: 1 }],
         deliveryLoc: { lat: lat + 0.04, lng }
     })).data
-    await api("POST", `/api/orders/${order._id}/status`, rest, { status: "ACCEPTED" })
-    const offers = (await api("GET", `/api/riders/${ridR}/offers`, tokR)).data
-    await api("POST", `/api/riders/${ridR}/offers/${offers[0]._id}/accept`, tokR, {})
+    await pay(order)
+    await api("POST", `/api/orders/${order.id}/status`, rest, { status: "ACCEPTED" })
+    await api("POST", `/api/orders/${order.id}/status`, rest, { status: "READY" })
+    const offer = await until("the offer", async () => (await api("GET", `/api/riders/${ridR}/offers`, tokR)).data.offers[0])
+    await api("POST", `/api/riders/${ridR}/offers/${offer.offer_id}/accept`, tokR, {})
 
     // someone else's order is a plain 403, not a stream
     const denied = await fetch(`${BASE}/api/orders/${order._id}/track`, { headers: { Authorization: "Bearer " + other } })
@@ -107,7 +110,7 @@ test("track: streams status, rider location and a shrinking ETA, then closes on 
     const buf = { text: "" }
 
     const first = await nextEvent(reader, buf)
-    expect(first.status).toBe("ACCEPTED")
+    expect(first.status).toBe("READY")
     expect(first.riderLocation).not.toBeNull()
     expect(first.etaSeconds).toBeGreaterThan(0)
 
@@ -116,7 +119,6 @@ test("track: streams status, rider location and a shrinking ETA, then closes on 
     const closer = await nextEvent(reader, buf)
     expect(closer.etaSeconds).toBeLessThan(first.etaSeconds)
 
-    await api("POST", `/api/orders/${order._id}/status`, rest, { status: "READY" })
     await api("POST", `/api/orders/${order._id}/status`, tokR, { status: "PICKED_UP" })
     await api("POST", `/api/orders/${order._id}/status`, tokR, { status: "DELIVERED" })
 

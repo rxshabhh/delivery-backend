@@ -66,3 +66,19 @@
 **Symptom:** `/api/support/ask` worked on my machine and returned `502 LLM_ERROR` on the live server.
 **Cause:** the default model name in the code was not available on my Groq account. Locally `GROQ_MODEL` was set in `.env`, so the bad default was never used. Render did not have that variable. The error hid the reason, so a wrong key was suspected first.
 **Fix:** the 502 now includes the upstream status, which showed 404 (model not found) and not 401 (bad key). The default is now a model the account has.
+
+
+## B14: Parts of the API were built on a guessed contract
+**Symptom:** the first deployed version passed all its own tests, but checked against the official brief it had the wrong webhook path, a bare array for offers, `_id` instead of `id`, a dispatch that started before the food was ready, and orders accepted without payment.
+**Cause:** I didn't have the exact contract when I built those parts, and my tests checked my own guesses.
+**Fix:** changed the API to the brief and added `tests/contract.test.ts`, which uses only the calls and shapes written there.
+
+## B15: Orders waited 42 seconds for a rider, and some were offered twice
+**Symptom:** a run of 300 orders in 60 seconds passed every check, but the event log showed a median of 42 s from READY to the first offer. 37 orders got a second offer although only 3 offers had expired.
+**Cause:** two things. Each order was matched alone with about 7 database calls in a row, and parallel searches fought over the same nearest riders. And accepting takes two writes (the offer, then the order): a sweep between them saw no pending offer and no rider, so it asked somebody else. The second rider got a 409, so no order was ever assigned twice.
+**Fix:** the worker matches a whole batch with a few calls (D20), and an offer accepted in the last minute counts as live. Same load: 11 s and 1 repeated offer.
+
+## B16: Support said a delivered order was "on the way"
+**Symptom:** the contract test asked "where is my order?" about a DELIVERED order. The answer was "your rider is online and active, so the order is on the way".
+**Cause:** the model chose to call only `get_rider_status`, never saw the order status, and filled the gap itself. The old check only wanted some successful tool call.
+**Fix:** the server always runs `get_order` and `get_order_events` before the model answers. An answer that doesn't name the real status, or contradicts it, is replaced by a sentence built from the order.
